@@ -20,6 +20,7 @@ interface Row {
   wages: Dec | null;
   usdEquivalent: Dec;
   exchangeRate: Dec;
+  paidTotal: Dec;
   margin?: Dec;
   supplier?: { id: string; name: string };
   customer?: { id: string; name: string };
@@ -87,6 +88,15 @@ export function InvoiceList({ kind }: { kind: 'purchase' | 'sale' }) {
           },
         ]
       : []),
+    {
+      key: 'remaining',
+      header: 'المتبقي',
+      align: 'end',
+      render: (r) => {
+        const rem = toNumber(r.subtotal) - toNumber(r.paidTotal);
+        return r.status === 'ACTIVE' && rem > 0.001 ? <span className="num font-semibold text-warn">{fmtSyp(rem)}</span> : <span className="text-muted">—</span>;
+      },
+    },
     {
       key: 'status',
       header: 'الحالة',

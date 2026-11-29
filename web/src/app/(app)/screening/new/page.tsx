@@ -6,11 +6,13 @@ import { ProcessForm } from '@/components/ProcessForm';
 import { PageHeader } from '@/components/ui';
 
 function Inner() {
-  const replace = useSearchParams().get('replace') ?? undefined;
+  const params = useSearchParams();
+  const replace = params.get('replace') ?? undefined;
+  const source = params.get('source') === 'CUSTOMER' ? 'CUSTOMER' : 'FACTORY';
   return (
     <>
-      <PageHeader title={replace ? 'تعديل عملية غربلة' : 'عملية غربلة جديدة'} />
-      <ProcessForm types={['SCREENING']} replaceId={replace} key={replace ?? 'new'} />
+      <PageHeader title={replace ? 'تعديل عملية غربلة' : source === 'CUSTOMER' ? 'خدمة غربلة لزبون' : 'عملية غربلة جديدة'} />
+      <ProcessForm types={['SCREENING']} initialSource={source} replaceId={replace} key={replace ?? source} />
     </>
   );
 }

@@ -9,6 +9,7 @@ import { fmtNumber, fmtQty, fmtSyp, fmtUsd, toLocalInput, toNumber, UNITS } from
 import type { Dec, Material, Party, SaveResult, Unit } from '@/lib/types';
 import { Button, Card, ErrorBox, Field, Input, Select, Spinner, Textarea, cx } from './ui';
 import { Modal, useToast } from './ui/overlay';
+import { useGeneralSettings } from '@/lib/settings';
 import { NumberInput } from './NumberInput';
 
 type Kind = 'purchase' | 'sale';
@@ -55,6 +56,8 @@ export function InvoiceForm({ kind, replaceId }: { kind: Kind; replaceId?: strin
   const [occurredAt, setOccurredAt] = useState(toLocalInput());
   const [exchangeRate, setExchangeRate] = useState('');
   const [wages, setWages] = useState('');
+  const [paidAmount, setPaidAmount] = useState('');
+  const { allowCredit } = useGeneralSettings();
   const [notes, setNotes] = useState('');
   const [reason, setReason] = useState('');
   const [lines, setLines] = useState<Line[]>([newLine()]);
@@ -130,6 +133,7 @@ export function InvoiceForm({ kind, replaceId }: { kind: Kind; replaceId?: strin
       if (l.unitPrice === '' || toNumber(l.unitPrice) < 0) errs[`p${i}`] = 'السعر مطلوب';
     });
     if (!isPurchase && calc.rows.some((r) => r.short)) errs.stock = 'في مادة كميتها غير كافية';
+    if (allowCredit && paidAmount !== '' && toNumber(paidAmount) > calc.subtotal + 0.001) errs.paidAmount = 'المدفوع أكبر من قيمة الفاتورة';
     setErrors(errs);
     if (Object.keys(errs).length) {
       toast.error('في حقول ناقصة أو غلط');
@@ -141,6 +145,7 @@ export function InvoiceForm({ kind, replaceId }: { kind: Kind; replaceId?: strin
       occurredAt: new Date(occurredAt).toISOString(),
       exchangeRate,
       wages: wages === '' ? null : wages,
+      paidAmount: allowCredit && paidAmount !== '' ? paidAmount : null,
       notes,
       idempotencyKey: idemKey,
       reason: reason || undefined,
@@ -328,15 +333,33 @@ export function InvoiceForm({ kind, replaceId }: { kind: Kind; replaceId?: strin
             )}
             {wages !== '' && <Row label="أجور العمال" value={fmtSyp(wages)} />}
             {isPurchase ? (
-              <Row label="الخارج من الصندوق" value={fmtSyp(calc.subtotal + toNumber(wages))} tone="expense" />
+              <Row
+                label="الخارج من الصندوق"
+                value={fmtSyp((allowCredit && paidAmount !== '' ? toNumber(paidAmount) : calc.subtotal) + toNumber(wages))}
+                tone="expense"
+              />
             ) : (
               <>
                 <Row label="تكلفة البضاعة التقديرية" value={fmtSyp(calc.estCost)} muted />
                 <Row label="الربح التقديري" value={fmtSyp(calc.estMargin)} tone={calc.estMargin < 0 ? 'expense' : 'income'} />
-                <Row label="صافي الداخل للصندوق" value={fmtSyp(calc.subtotal - toNumber(wages))} tone="income" />
+                <Row
+                  label="صافي الداخل للصندوق"
+                  value={fmtSyp((allowCredit && paidAmount !== '' ? toNumber(paidAmount) : calc.subtotal) - toNumber(wages))}
+                  tone="income"
+                />
               </>
             )}
           </div>
+          {allowCredit && (
+            <Field
+              label={isPurchase ? 'المبلغ المدفوع للمورد الآن' : 'المبلغ المقبوض من الزبون الآن'}
+              error={errors.paidAmount}
+              hint={`فاضي = كامل الفاتورة. الباقي بيضل ${isPurchase ? 'للمورد' : 'على الزبون'} (الدفع الآجل شغّال)`}
+              className="mt-4"
+            >
+              <NumberInput value={paidAmount} onValue={setPaidAmount} placeholder={String(calc.subtotal)} />
+            </Field>
+          )}
           {errors.stock && <div className="mt-3 rounded-lg bg-expense-soft px-3 py-2 text-sm text-expense">{errors.stock}</div>}
           <div className="mt-5 flex flex-wrap justify-end gap-2">
             <Button variant="secondary" onClick={() => router.back()}>

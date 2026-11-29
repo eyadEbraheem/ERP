@@ -11,6 +11,7 @@ import { fmtDateTime, fmtNumber, fmtQty, fmtSyp, fmtUsd, MOVEMENT_TYPES, STATUS,
 import type { Dec, SaveResult, Unit } from '@/lib/types';
 import { Badge, Button, Card, ErrorBox, InfoRow, LinkButton, PageHeader, Spinner, cx } from './ui';
 import { ConfirmDialog, useToast } from './ui/overlay';
+import { PaymentsCard } from './PaymentsCard';
 
 interface Detail {
   id: string;
@@ -22,6 +23,7 @@ interface Detail {
   wages: Dec | null;
   exchangeRate: Dec;
   usdEquivalent: Dec;
+  paidTotal: Dec;
   cogsTotal?: Dec;
   margin?: Dec;
   marginPct?: Dec;
@@ -47,7 +49,7 @@ interface Detail {
     costTotal?: Dec;
     margin?: Dec;
   }[];
-  payments: { id: string; amount: Dec; paidAt: string; voided: boolean }[];
+  payments: { id: string; amount: Dec; paidAt: string; voided: boolean; notes: string | null }[];
   movements: { id: string; type: string; reversesId: string | null; quantityKg: Dec; unitCostPerKg: Dec; occurredAt: string; createdAt: string; material: { name: string } }[];
 }
 
@@ -196,13 +198,18 @@ export function InvoiceDetail({ kind, id }: { kind: 'purchase' | 'sale'; id: str
               <span className="num">{inv.wages === null ? 'ما في' : fmtSyp(inv.wages)}</span>
             </InfoRow>
           )}
-          {inv.payments.map((p) => (
-            <InfoRow key={p.id} label={isPurchase ? 'المدفوع للمورد' : 'المقبوض من الزبون'}>
-              <span className={cx('num', p.voided ? 'text-muted line-through' : isPurchase ? 'text-expense' : 'text-income')}>{fmtSyp(p.amount)}</span>
-            </InfoRow>
-          ))}
         </Card>
       </div>
+
+      <PaymentsCard
+        kind={isPurchase ? 'purchase' : 'sale'}
+        docId={inv.id}
+        total={inv.subtotal}
+        paidTotal={inv.paidTotal}
+        payments={inv.payments}
+        active={inv.status === 'ACTIVE'}
+        onChange={reload}
+      />
 
       <Card title="المواد">
         <div className="overflow-x-auto rounded-lg border border-line">

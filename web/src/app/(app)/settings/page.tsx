@@ -12,12 +12,13 @@ import { Modal, useToast } from '@/components/ui/overlay';
 import { DataTable } from '@/components/ui/table';
 import { NumberInput } from '@/components/NumberInput';
 
-type Tab = 'rate' | 'services' | 'users' | 'roles' | 'audit';
+type Tab = 'general' | 'rate' | 'services' | 'users' | 'roles' | 'audit';
 
 export default function SettingsPage() {
   const can = useCan();
   const tabs: { id: Tab; label: string; show: boolean }[] = [
     { id: 'services', label: 'أسعار الخدمات', show: true },
+    { id: 'general', label: 'الدفع الآجل', show: true },
     { id: 'rate', label: 'سعر الدولار الحالي', show: true },
     { id: 'users', label: 'المستخدمين', show: can('users.manage') },
     { id: 'roles', label: 'الأدوار والصلاحيات', show: can('users.manage') },
@@ -44,11 +45,56 @@ export default function SettingsPage() {
           ))}
       </div>
       {tab === 'services' && <ServicePricesTab />}
+      {tab === 'general' && <CreditTab />}
       {tab === 'rate' && <RateTab />}
       {tab === 'users' && <UsersTab />}
       {tab === 'roles' && <RolesTab />}
       {tab === 'audit' && <AuditTab />}
     </div>
+  );
+}
+
+// ───── الدفع الآجل ─────
+
+function CreditTab() {
+  const can = useCan();
+  const toast = useToast();
+  const { data, reload } = useApi<{ allowCredit: boolean }>('/settings/general');
+  const [busy, setBusy] = useState(false);
+  if (!data) return <Spinner />;
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      await api.post('/settings/credit', { allowCredit: !data.allowCredit });
+      toast.success(data.allowCredit ? 'انطفى الدفع الآجل' : 'اشتغل الدفع الآجل');
+      reload();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="الدفع الجزئي والآجل">
+      <div className="max-w-2xl space-y-4 text-sm leading-7">
+        <p>
+          <b>مطفي (الافتراضي):</b> كل فاتورة شراء ومبيع وكل خدمة بتندفع كاملة وقتها، وما في ديون.
+        </p>
+        <p>
+          <b>شغّال:</b> بيظهر بالفواتير حقل «المبلغ المدفوع». الباقي بيضل رصيد على الزبون أو للمورد، وبتقدر تسجّل دفعات لاحقة من صفحة الفاتورة.
+          الصندوق بيتأثّر بالمدفوع فعلياً بس.
+        </p>
+        <p className="text-muted">ما فيك تطفيه إذا في فواتير عليها رصيد، لازم تسدّدها أول.</p>
+        <div className="flex items-center gap-4">
+          <Badge tone={data.allowCredit ? 'warn' : 'neutral'}>{data.allowCredit ? 'شغّال' : 'مطفي'}</Badge>
+          {can('settings.edit') && (
+            <Button variant={data.allowCredit ? 'secondary' : 'primary'} loading={busy} onClick={toggle}>
+              {data.allowCredit ? 'إطفاء الدفع الآجل' : 'تشغيل الدفع الآجل'}
+            </Button>
+          )}
+        </div>
+      </div>
+    </Card>
   );
 }
 
@@ -484,6 +530,9 @@ function AuditTab() {
     StockCount: 'جرد',
     ExchangeRateReference: 'سعر الدولار',
     ServicePrice: 'سعر خدمة',
+    Payment: 'دفعة',
+    OwnerCashEntry: 'إيداع/سحب',
+    Setting: 'إعدادات',
     ProcessingOperation: 'عملية تصنيع',
   };
   if (loading && !data) return <Spinner />;

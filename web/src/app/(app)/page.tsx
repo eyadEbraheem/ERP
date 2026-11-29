@@ -20,6 +20,9 @@ interface Summary {
   topPurchased: { materialId: string; name: string; quantityKg: Dec }[];
   topSold: { materialId: string; name: string; quantityKg: Dec }[];
   recentMovements: Movement[];
+  wagesMonth: Dec;
+  dieselToday: { amount: Dec; liters: Dec };
+  services: { type: 'SCREENING' | 'GRINDING' | 'MIXING'; count: number; billTotal: Dec | null; serviceProfit: Dec | null }[];
   processing: { type: 'SCREENING' | 'GRINDING' | 'MIXING'; count: number; inputQtyKg: Dec | null; outputQtyKg: Dec | null; lossQtyKg: Dec | null; productionCost: Dec | null; wagesTotal: Dec | null; operatingTotal: Dec | null; durationMinutes: number | null }[];
 }
 
@@ -51,6 +54,9 @@ export default function DashboardPage() {
             </LinkButton>
             <LinkButton href="/grinding/new" variant="secondary" icon={<Blend className="size-4" />}>
               جرش أو خلط
+            </LinkButton>
+            <LinkButton href="/wages" variant="secondary" icon={<HardHat className="size-4" />}>
+              كشف أجور العمال
             </LinkButton>
             <LinkButton href="/inventory" variant="secondary" icon={<Boxes className="size-4" />}>
               المخزون
@@ -103,7 +109,14 @@ export default function DashboardPage() {
           tone={toNumber(data.month.salesMargin) < 0 ? 'expense' : 'income'}
           icon={<TrendingUp className="size-5" />}
         />
-        <StatCard label="أجور العمال اليوم" value={fmtSyp(data.today.wages)} sub="من الفواتير" icon={<HardHat className="size-5" />} tone="warn" />
+        <StatCard
+          label="أجور العمال اليوم"
+          value={fmtSyp(data.today.wages)}
+          sub={`هالشهر ${fmtSyp(data.wagesMonth)} · مازوت اليوم ${fmtSyp(data.dieselToday.amount)}`}
+          icon={<HardHat className="size-5" />}
+          tone="warn"
+          href="/wages"
+        />
       </div>
 
       <div className="grid gap-6 xl:grid-cols-3">
@@ -162,6 +175,25 @@ export default function DashboardPage() {
           </Card>
         </div>
       </div>
+
+      <Card title="ربح خدمات الزبائن هالشهر">
+        <div className="grid gap-3 md:grid-cols-3">
+          {(['SCREENING', 'GRINDING', 'MIXING'] as const).map((t) => {
+            const x = data.services.find((s) => s.type === t);
+            return (
+              <div key={t} className="flex items-center justify-between rounded-lg border border-line p-4 text-sm">
+                <div>
+                  <div className="font-bold">{{ SCREENING: 'الغربلة', GRINDING: 'الجرش', MIXING: 'الخلط' }[t]}</div>
+                  <div className="text-xs text-muted">
+                    {x?.count ?? 0} خدمة · فواتير <span className="num">{fmtSyp(x?.billTotal)}</span>
+                  </div>
+                </div>
+                <div className={cx('num text-lg font-extrabold', toNumber(x?.serviceProfit) < 0 ? 'text-expense' : 'text-income')}>{fmtSyp(x?.serviceProfit)}</div>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
 
       <Card title="التصنيع الداخلي هالشهر">
         <div className="grid gap-3 md:grid-cols-3">

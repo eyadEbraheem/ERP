@@ -2,6 +2,14 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
+import { ArrowDownToLine, ArrowUpFromLine, Ban } from 'lucide-react';
+import { api } from '@/lib/api';
+import { errorMessage } from '@/lib/hooks';
+import { useCan } from '@/lib/auth';
+import { toLocalInput } from '@/lib/format';
+import { Badge, Button, Textarea } from '@/components/ui';
+import { ConfirmDialog, Modal, useToast } from '@/components/ui/overlay';
+import { NumberInput } from '@/components/NumberInput';
 import { qs } from '@/lib/api';
 import { useApi } from '@/lib/hooks';
 import { CASH_CATEGORIES, fmtDateTime, fmtSyp, toNumber } from '@/lib/format';
@@ -35,6 +43,17 @@ export default function CashPage() {
   const [direction, setDirection] = useState('');
   const [page, setPage] = useState(1);
   const summary = useApi<Summary>(`/cash/summary${qs({ from, to })}`);
+  const balances = useApi<{ payableToSuppliers: { count: number; amount: Dec }; receivableFromSales: { count: number; amount: Dec }; receivableFromServices: { count: number; amount: Dec } }>(
+    '/payments/balances',
+  );
+  const can = useCan();
+  const [owner, setOwner] = useState<'IN' | 'OUT' | null>(null);
+  const [version, setVersion] = useState(0);
+  const reloadAll = () => {
+    summary.reload();
+    list.reload();
+    setVersion((v) => v + 1);
+  };
   const list = useApi<Paged<Tx>>(`/cash/transactions${qs({ from, to, category, direction, page, pageSize: 50 })}`);
 
   const link = (t: Tx) => {
@@ -80,7 +99,22 @@ export default function CashPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="الصندوق" subtitle="متابعة مبسّطة للمقبوض والمدفوع بالليرة السورية. الرصيد ممكن يكون سالب." />
+      <PageHeader
+        title="الصندوق"
+        subtitle="متابعة مبسّطة للمقبوض والمدفوع بالليرة السورية. الرصيد ممكن يكون سالب."
+        actions={
+          can('cash.owner') && (
+            <>
+              <Button variant="success" icon={<ArrowDownToLine className="size-4" />} onClick={() => setOwner('IN')}>
+                إيداع صاحب المعمل
+              </Button>
+              <Button variant="danger" icon={<ArrowUpFromLine className="size-4" />} onClick={() => setOwner('OUT')}>
+                سحب صاحب المعمل
+              </Button>
+            </>
+          )
+        }
+      />
 
       <div className="grid gap-4 sm:grid-cols-3">
         <StatCard label="رصيد الصندوق الحالي" value={fmtSyp(s?.balance)} tone={toNumber(s?.balance) < 0 ? 'expense' : 'primary'} />
@@ -103,6 +137,17 @@ export default function CashPage() {
           </div>
         </Card>
       )}
+
+      {balances.data &&
+        Number(balances.data.payableToSuppliers.amount) + Number(balances.data.receivableFromSales.amount) + Number(balances.data.receivableFromServices.amount) > 0 && (
+          <div className="grid gap-4 sm:grid-cols-3">
+            <StatCard label="مستحق للموردين" value={fmtSyp(balances.data.payableToSuppliers.amount)} sub={`${balances.data.payableToSuppliers.count} فاتورة`} tone="warn" />
+            <StatCard label="على الزبائن من المبيعات" value={fmtSyp(balances.data.receivableFromSales.amount)} sub={`${balances.data.receivableFromSales.count} فاتورة`} tone="warn" />
+            <StatCard label="على الزبائن من الخدمات" value={fmtSyp(balances.data.receivableFromServices.amount)} sub={`${balances.data.receivableFromServices.count} خدمة`} tone="warn" />
+          </div>
+        )}
+
+      <OwnerEntries key={version} onChange={reloadAll} />
 
       <Card title="حركات الصندوق">
         <div className="no-print mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -147,6 +192,138 @@ export default function CashPage() {
           />
         )}
       </Card>
+      <OwnerModal direction={owner} onClose={() => setOwner(null)} onSaved={reloadAll} />
     </div>
+  );
+}
+
+interface OwnerEntry {
+  id: string;
+  refNo: string;
+  direction: 'IN' | 'OUT';
+  amount: Dec;
+  occurredAt: string;
+  notes: string | null;
+  status: string;
+}
+
+/** إيداعات وسحوبات صاحب المعمل: بتأثّر على الصندوق بس، مو على الربح */
+function OwnerEntries({ onChange }: { onChange: () => void }) {
+  const can = useCan();
+  const toast = useToast();
+  const { data, reload } = useApi<{ items: OwnerEntry[]; deposits: Dec; withdrawals: Dec }>('/cash/owner?pageSize=10');
+  const [cancelId, setCancelId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!data || data.items.length === 0) return null;
+  const cancel = async (reason: string) => {
+    setBusy(true);
+    try {
+      await api.post(`/cash/owner/${cancelId}/cancel`, { reason });
+      toast.success('انلغت الحركة');
+      setCancelId(null);
+      reload();
+      onChange();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="إيداعات وسحوبات صاحب المعمل" actions={<span className="text-sm text-muted">ما بتدخل بالربح ولا بالمصاريف</span>}>
+      <div className="mb-3 flex gap-8 text-sm">
+        <span>
+          الإيداعات: <b className="num text-income">{fmtSyp(data.deposits)}</b>
+        </span>
+        <span>
+          السحوبات: <b className="num text-expense">{fmtSyp(data.withdrawals)}</b>
+        </span>
+      </div>
+      <ul className="space-y-1.5 text-sm">
+        {data.items.map((e) => (
+          <li key={e.id} className={cx('flex flex-wrap items-center gap-3 border-t border-line/70 pt-1.5', e.status !== 'ACTIVE' && 'opacity-50')}>
+            <span className="num font-semibold">{e.refNo}</span>
+            <span className="text-muted">{fmtDateTime(e.occurredAt)}</span>
+            <Badge tone={e.direction === 'IN' ? 'income' : 'expense'}>{e.direction === 'IN' ? 'إيداع' : 'سحب'}</Badge>
+            <span className={cx('num font-semibold', e.direction === 'IN' ? 'text-income' : 'text-expense')}>{fmtSyp(e.amount)}</span>
+            {e.notes && <span className="text-muted">{e.notes}</span>}
+            {e.status !== 'ACTIVE' ? (
+              <Badge>ملغاة</Badge>
+            ) : (
+              can('cash.owner') && (
+                <Button size="sm" variant="ghost" icon={<Ban className="size-3.5" />} onClick={() => setCancelId(e.id)}>
+                  إلغاء
+                </Button>
+              )
+            )}
+          </li>
+        ))}
+      </ul>
+      <ConfirmDialog
+        open={!!cancelId}
+        title="إلغاء الحركة"
+        danger
+        withReason
+        loading={busy}
+        confirmLabel="إلغاء"
+        onClose={() => setCancelId(null)}
+        onConfirm={cancel}
+        message="بتنعمل حركة صندوق عكسية، والحركة الأصلية بتضل محفوظة كـ «ملغاة»."
+      />
+    </Card>
+  );
+}
+
+function OwnerModal({ direction, onClose, onSaved }: { direction: 'IN' | 'OUT' | null; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast();
+  const [amount, setAmount] = useState('');
+  const [occurredAt, setOccurredAt] = useState(toLocalInput());
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api.post('/cash/owner', { direction, amount, occurredAt: new Date(occurredAt).toISOString(), notes });
+      toast.success(direction === 'IN' ? 'انسجّل الإيداع' : 'انسجّل السحب');
+      setAmount('');
+      setNotes('');
+      onSaved();
+      onClose();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open={!!direction}
+      onClose={onClose}
+      title={direction === 'IN' ? 'إيداع صاحب المعمل' : 'سحب صاحب المعمل'}
+      size="sm"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            إلغاء
+          </Button>
+          <Button variant={direction === 'IN' ? 'success' : 'danger'} onClick={save} loading={busy}>
+            حفظ
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-muted">بيأثّر على رصيد الصندوق بس، وما بيدخل بحساب الربح أو المصاريف.</p>
+        <Field label="المبلغ" required>
+          <NumberInput value={amount} onValue={setAmount} />
+        </Field>
+        <Field label="التاريخ">
+          <Input type="datetime-local" value={occurredAt} onChange={(e) => setOccurredAt(e.target.value)} max={toLocalInput()} />
+        </Field>
+        <Field label="ملاحظات">
+          <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </Field>
+      </div>
+    </Modal>
   );
 }

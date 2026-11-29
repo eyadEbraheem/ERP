@@ -12,6 +12,8 @@ import { fmtDuration, PROCESS_LABEL, processBase, type ProcessType } from '@/lib
 import type { Dec, SaveResult, Unit } from '@/lib/types';
 import { Badge, Button, Card, ErrorBox, InfoRow, LinkButton, PageHeader, Spinner, StatCard, cx } from './ui';
 import { ConfirmDialog, useToast } from './ui/overlay';
+import { PaymentsCard, type PaymentRow } from './PaymentsCard';
+import { Printer as PrintIcon } from 'lucide-react';
 
 interface Detail {
   id: string;
@@ -37,10 +39,30 @@ interface Detail {
   createdByName: string | null;
   cancelledByName: string | null;
   machine: { name: string };
+  customer: { id: string; name: string } | null;
+  serviceFee: Dec | null;
+  extraCharges: Dec;
+  billTotal: Dec | null;
+  paidTotal: Dec;
+  serviceProfit: Dec | null;
+  priceOverridden: boolean;
+  charges: { id: string; description: string; amount: Dec }[];
+  payments: PaymentRow[];
   outputMaterial: { id: string; name: string; displayUnit: Unit } | null;
   replaces: { id: string; refNo: string } | null;
   replacedBy: { id: string; refNo: string } | null;
-  inputs: { id: string; lineNo: number; quantityKg: Dec; displayUnit: Unit; unitCostPerKg: Dec; costTotal: Dec; material: { id: string; name: string } | null }[];
+  inputs: {
+    id: string;
+    lineNo: number;
+    quantityKg: Dec;
+    displayUnit: Unit;
+    unitCostPerKg: Dec;
+    costTotal: Dec;
+    pricePerTon: Dec | null;
+    serviceFee: Dec | null;
+    customerMaterialName: string | null;
+    material: { id: string; name: string } | null;
+  }[];
   operatingCosts: { id: string; kind: string; description: string | null; quantity: Dec | null; unitPrice: Dec | null; amount: Dec }[];
   wageRows: { id: string; amount: Dec }[];
   movements: { id: string; type: string; reversesId: string | null; quantityKg: Dec; unitCostPerKg: Dec; createdAt: string; material: { name: string } }[];
@@ -75,6 +97,8 @@ export function ProcessDetail({ id }: { id: string }) {
   };
 
   const perKg = toNumber(op.outputCostPerKg);
+  const isCustomer = op.source === 'CUSTOMER';
+  if (isCustomer) return <CustomerService op={op} reload={reload} onCancel={() => setConfirm(true)} confirm={confirm} setConfirm={setConfirm} cancel={cancel} busy={busy} />;
 
   return (
     <div className="space-y-6">
@@ -246,6 +270,165 @@ export function ProcessDetail({ id }: { id: string }) {
           ← رجوع للقائمة
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** عرض خدمة الزبون: الفاتورة والقبض والربح */
+function CustomerService({
+  op,
+  reload,
+  onCancel,
+  confirm,
+  setConfirm,
+  cancel,
+  busy,
+}: {
+  op: Detail;
+  reload: () => void;
+  onCancel: () => void;
+  confirm: boolean;
+  setConfirm: (v: boolean) => void;
+  cancel: (reason: string) => void;
+  busy: boolean;
+}) {
+  const can = useCan();
+  const base = processBase(op.type);
+  const diesel = op.operatingCosts.filter((c) => c.kind === 'DIESEL');
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={`خدمة ${PROCESS_LABEL[op.type]} ${op.refNo}`}
+        subtitle={
+          <span className="flex flex-wrap items-center gap-2">
+            <Badge tone={op.status === 'ACTIVE' ? 'income' : op.status === 'REPLACED' ? 'warn' : 'expense'}>{STATUS[op.status]}</Badge>
+            <Badge tone="primary">مواد زبون</Badge>
+            <span>
+              {fmtDateTime(op.occurredAt)} · {op.machine.name}
+            </span>
+          </span>
+        }
+        actions={
+          <>
+            <LinkButton href={`/print/service/${op.id}`} variant="secondary" icon={<PrintIcon className="size-4" />}>
+              طباعة فاتورة الزبون
+            </LinkButton>
+            {op.status === 'ACTIVE' && can('processing.edit') && (
+              <LinkButton href={`${base}/new?replace=${op.id}`} variant="secondary" icon={<Pencil className="size-4" />}>
+                تعديل
+              </LinkButton>
+            )}
+            {op.status === 'ACTIVE' && can('processing.cancel') && (
+              <Button variant="danger" icon={<Ban className="size-4" />} onClick={onCancel}>
+                إلغاء
+              </Button>
+            )}
+          </>
+        }
+      />
+      {op.status !== 'ACTIVE' && (
+        <div className="rounded-xl border border-warn/40 bg-warn-soft p-4 text-sm text-warn">
+          {op.status === 'CANCELLED' ? 'انلغت' : 'انعدّلت'} بتاريخ {fmtDateTime(op.cancelledAt)} من {op.cancelledByName ?? '—'}
+          {op.cancelReason && ` — السبب: ${op.cancelReason}`}
+          {op.replacedBy && (
+            <>
+              {' '}
+              · النسخة الجديدة{' '}
+              <Link href={`${base}/${op.replacedBy.id}`} className="num font-bold underline">
+                {op.replacedBy.refNo}
+              </Link>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <StatCard label="الزبون" value={op.customer?.name ?? '—'} />
+        <StatCard label="فاتورة الزبون" value={fmtSyp(op.billTotal)} tone="income" />
+        <StatCard label="أجور ومازوت وتكاليف" value={fmtSyp(toNumber(op.wagesTotal) + toNumber(op.operatingTotal))} tone="expense" />
+        <StatCard label="ربح الخدمة" value={fmtSyp(op.serviceProfit)} tone={toNumber(op.serviceProfit) < 0 ? 'expense' : 'income'} />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Card title="فاتورة الزبون" className="lg:col-span-2">
+          <div className="overflow-x-auto rounded-lg border border-line">
+            <table className="w-full min-w-max text-sm">
+              <thead className="bg-slate-50 text-xs text-muted">
+                <tr>
+                  <th className="px-3 py-2 text-start">البيان</th>
+                  <th className="px-3 py-2 text-end">الكمية</th>
+                  <th className="px-3 py-2 text-end">سعر الطن</th>
+                  <th className="px-3 py-2 text-end">المبلغ</th>
+                </tr>
+              </thead>
+              <tbody>
+                {op.inputs.map((i) => (
+                  <tr key={i.id} className="border-t border-line">
+                    <td className="px-3 py-2 font-semibold">
+                      {PROCESS_LABEL[op.type]} {i.customerMaterialName ?? i.material?.name}
+                    </td>
+                    <td className="num px-3 py-2 text-end">{fmtQty(i.quantityKg, i.displayUnit)}</td>
+                    <td className="num px-3 py-2 text-end">{fmtSyp(i.pricePerTon)}</td>
+                    <td className="num px-3 py-2 text-end font-semibold">{fmtSyp(i.serviceFee)}</td>
+                  </tr>
+                ))}
+                {op.charges.map((c) => (
+                  <tr key={c.id} className="border-t border-line">
+                    <td className="px-3 py-2" colSpan={3}>
+                      {c.description}
+                    </td>
+                    <td className="num px-3 py-2 text-end font-semibold">{fmtSyp(c.amount)}</td>
+                  </tr>
+                ))}
+                <tr className="border-t-2 border-line bg-slate-50">
+                  <td className="px-3 py-2 font-bold" colSpan={3}>
+                    الإجمالي
+                  </td>
+                  <td className="num px-3 py-2 text-end text-base font-extrabold">{fmtSyp(op.billTotal)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          {op.priceOverridden && <p className="mt-2 text-xs text-warn">سعر الطن بهالعملية انعدّل يدوياً عن سعر الإعدادات.</p>}
+          <p className="mt-3 text-sm text-muted">
+            الكمية الداخلة {fmtQty(op.inputQtyKg)} · الناتج {fmtQty(op.outputQtyKg)} · الفاقد {fmtQty(op.lossQtyKg)} · التشغيل {fmtDuration(op.durationMinutes)}
+          </p>
+        </Card>
+        <div className="space-y-6">
+          <PaymentsCard kind="service" docId={op.id} total={op.billTotal} paidTotal={op.paidTotal} payments={op.payments} active={op.status === 'ACTIVE'} onChange={reload} />
+          <Card title="يلي دفعه المعمل">
+            <InfoRow label="أجور العمال">
+              <span className="num">{fmtSyp(op.wagesTotal)}</span>
+            </InfoRow>
+            {diesel.map((c) => (
+              <InfoRow key={c.id} label={`مازوت (${fmtNumber(c.quantity, 3)} ليتر × ${fmtNumber(c.unitPrice)})`}>
+                <span className="num">{fmtSyp(c.amount)}</span>
+              </InfoRow>
+            ))}
+            {op.operatingCosts
+              .filter((c) => c.kind === 'OTHER')
+              .map((c) => (
+                <InfoRow key={c.id} label={c.description ?? 'تكلفة'}>
+                  <span className="num">{fmtSyp(c.amount)}</span>
+                </InfoRow>
+              ))}
+            <InfoRow label="أنشأها">{op.createdByName ?? '—'}</InfoRow>
+            {op.notes && <InfoRow label="ملاحظات">{op.notes}</InfoRow>}
+          </Card>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={confirm}
+        title="إلغاء الخدمة"
+        danger
+        withReason
+        loading={busy}
+        confirmLabel="إلغاء الخدمة"
+        onClose={() => setConfirm(false)}
+        onConfirm={cancel}
+        message="المبلغ المقبوض من الزبون بيرجع من الصندوق، والأجور والمازوت بيرجعوا للصندوق، والعملية بتضل محفوظة كـ «ملغاة»."
+      />
     </div>
   );
 }

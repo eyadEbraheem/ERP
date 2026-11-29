@@ -58,6 +58,17 @@ export class DashboardController {
       _count: true,
     });
 
+    const [wagesMonth, dieselToday, services] = await Promise.all([
+      this.prisma.wageEntry.aggregate({ where: { voided: false, occurredAt: { gte: month } }, _sum: { amount: true } }),
+      this.prisma.operatingCost.aggregate({ where: { voided: false, kind: 'DIESEL', occurredAt: { gte: today } }, _sum: { amount: true, quantity: true } }),
+      this.prisma.processingOperation.groupBy({
+        by: ['type'],
+        where: { status: 'ACTIVE', source: 'CUSTOMER', occurredAt: { gte: month } },
+        _sum: { billTotal: true, serviceProfit: true, wagesTotal: true, operatingTotal: true },
+        _count: true,
+      }),
+    ]);
+
     const name = (id: string) => materials.find((m) => m.id === id)?.name ?? '—';
     let stockValue = ZERO;
     for (const m of materials) if (m.currentQtyKg.gt(0)) stockValue = stockValue.add(money(m.currentQtyKg.mul(m.avgCostPerKg)));
@@ -97,6 +108,9 @@ export class DashboardController {
       topSold: topSold.map((t) => ({ materialId: t.materialId, name: name(t.materialId), quantityKg: t._sum.quantityKg ?? ZERO })),
       recentMovements: recent.map(describeMovement),
       processing: processing.map((p) => ({ type: p.type, count: p._count, ...p._sum })),
+      wagesMonth: wagesMonth._sum.amount ?? ZERO,
+      dieselToday: { amount: dieselToday._sum.amount ?? ZERO, liters: dieselToday._sum.quantity ?? ZERO },
+      services: services.map((x) => ({ type: x.type, count: x._count, ...x._sum })),
     };
   }
 }

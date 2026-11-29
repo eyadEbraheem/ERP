@@ -10,10 +10,11 @@ function Inner() {
   const params = useSearchParams();
   const replace = params.get('replace') ?? undefined;
   const type = params.get('type') === 'MIXING' ? 'MIXING' : 'GRINDING';
+  const source = params.get('source') === 'CUSTOMER' ? 'CUSTOMER' : 'FACTORY';
   return (
     <>
-      <PageHeader title={replace ? 'تعديل عملية' : 'عملية جرش أو خلط جديدة'} />
-      <ProcessForm types={['GRINDING', 'MIXING']} initialType={type as ProcessType} replaceId={replace} key={replace ?? type} />
+      <PageHeader title={replace ? 'تعديل عملية' : source === 'CUSTOMER' ? 'خدمة جرش أو خلط لزبون' : 'عملية جرش أو خلط جديدة'} />
+      <ProcessForm types={['GRINDING', 'MIXING']} initialType={type as ProcessType} initialSource={source} replaceId={replace} key={replace ?? `${type}-${source}`} />
     </>
   );
 }

@@ -26,6 +26,7 @@ interface PartyRow extends Party {
   serviceCount?: number;
   totalServices?: Dec;
   lastInvoiceAt: string | null;
+  balance: Dec;
 }
 
 export function PartyList({ kind }: { kind: Kind }) {
@@ -52,6 +53,13 @@ export function PartyList({ kind }: { kind: Kind }) {
     ...(kind === 'customer'
       ? [{ key: 'svc', header: 'الخدمات', align: 'end' as const, render: (r: PartyRow) => <span className="num">{fmtSyp(r.totalServices)}</span> }]
       : []),
+    {
+      key: 'balance',
+      header: kind === 'supplier' ? 'المتبقي له' : 'المتبقي عليه',
+      align: 'end',
+      sort: (r) => Number(r.balance),
+      render: (r) => (Number(r.balance) > 0 ? <span className="num font-semibold text-warn">{fmtSyp(r.balance)}</span> : <span className="text-muted">—</span>),
+    },
     { key: 'last', header: 'آخر فاتورة', sort: (r) => r.lastInvoiceAt ?? '', render: (r) => <span className="text-muted">{fmtDate(r.lastInvoiceAt)}</span> },
     ...(can(`${c.perm}.edit`)
       ? [
@@ -187,7 +195,7 @@ interface PartyDetailData extends Party {
   summary: Record<string, Dec | number>;
   materials: { materialId: string; name?: string; quantityKg: Dec; amount: Dec }[];
   invoices: { id: string; refNo: string; occurredAt: string; subtotal: Dec; status: string; lines: { quantityKg: Dec; material: { name: string } }[] }[];
-  operations?: { id: string; refNo: string; type: string; occurredAt: string; inputQtyKg: Dec; serviceFee: Dec | null; status: string }[];
+  operations?: { id: string; refNo: string; type: string; occurredAt: string; inputQtyKg: Dec; serviceFee: Dec | null; billTotal: Dec | null; paidTotal: Dec; status: string }[];
 }
 
 export function PartyDetail({ kind, id }: { kind: Kind; id: string }) {
@@ -219,6 +227,9 @@ export function PartyDetail({ kind, id }: { kind: Kind; id: string }) {
         <StatCard label={kind === 'supplier' ? 'إجمالي المشتريات' : 'إجمالي المبيعات'} value={fmtSyp(kind === 'supplier' ? s.totalPurchases : s.totalSales)} sub={`بالدولار وقتها ${fmtUsd(s.totalUsd)}`} />
         <StatCard label={kind === 'supplier' ? 'إجمالي المدفوع' : 'إجمالي المقبوض'} value={fmtSyp(kind === 'supplier' ? s.totalPaid : s.totalReceived)} tone={kind === 'supplier' ? 'expense' : 'income'} />
         {kind === 'customer' && <StatCard label="خدمات الغربلة والجرش والخلط" value={fmtSyp(s.totalServices)} sub={`${s.serviceCount} عملية · ${fmtQty(s.serviceQtyKg, 'TON')}`} />}
+        {Number(s.balance) > 0 && (
+          <StatCard label={kind === 'supplier' ? 'المتبقي للمورد' : 'المتبقي على الزبون'} value={fmtSyp(s.balance)} tone="warn" />
+        )}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -277,10 +288,20 @@ export function PartyDetail({ kind, id }: { kind: Kind; id: string }) {
             rows={p.operations}
             rowKey={(r) => r.id}
             columns={[
-              { key: 'ref', header: 'الرقم', render: (r) => <span className="num">{r.refNo}</span> },
+              {
+                key: 'ref',
+                header: 'الرقم',
+                render: (r) => (
+                  <Link href={`${r.type === 'SCREENING' ? '/screening' : '/grinding'}/${r.id}`} className="num font-semibold hover:underline">
+                    {r.refNo}
+                  </Link>
+                ),
+              },
+              { key: 'type', header: 'الخدمة', render: (r) => ({ SCREENING: 'غربلة', GRINDING: 'جرش', MIXING: 'خلط' })[r.type] },
               { key: 'date', header: 'التاريخ', render: (r) => fmtDateTime(r.occurredAt) },
               { key: 'qty', header: 'الكمية', align: 'end', render: (r) => <span className="num">{fmtQty(r.inputQtyKg)}</span> },
-              { key: 'fee', header: 'الأجرة', align: 'end', render: (r) => <span className="num">{fmtSyp(r.serviceFee)}</span> },
+              { key: 'fee', header: 'الفاتورة', align: 'end', render: (r) => <span className="num">{fmtSyp(r.billTotal)}</span> },
+              { key: 'status', header: 'الحالة', render: (r) => <Badge tone={r.status === 'ACTIVE' ? 'income' : 'warn'}>{STATUS[r.status]}</Badge> },
             ]}
           />
         </Card>

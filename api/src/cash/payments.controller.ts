@@ -49,7 +49,8 @@ export class GeneralSettingsController {
 
   @Get('general')
   async general() {
-    return { allowCredit: await allowCredit(this.prisma) };
+    const name = await this.prisma.setting.findUnique({ where: { key: 'factoryName' } });
+    return { allowCredit: await allowCredit(this.prisma), factoryName: typeof name?.value === 'string' ? name.value : 'معمل الأعلاف' };
   }
 
   @Post('credit')
