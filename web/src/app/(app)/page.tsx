@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { Boxes, HardHat, Receipt, ShoppingCart, TrendingUp, TriangleAlert, Wallet, Warehouse } from 'lucide-react';
+import { Blend, Boxes, Filter, HardHat, Receipt, ShoppingCart, TrendingUp, TriangleAlert, Wallet, Warehouse } from 'lucide-react';
 import { useApi } from '@/lib/hooks';
 import { fmtDateTime, fmtQty, fmtSyp, MATERIAL_TYPES, MOVEMENT_TYPES, toNumber } from '@/lib/format';
 import type { Dec, Movement, Unit } from '@/lib/types';
@@ -20,6 +20,7 @@ interface Summary {
   topPurchased: { materialId: string; name: string; quantityKg: Dec }[];
   topSold: { materialId: string; name: string; quantityKg: Dec }[];
   recentMovements: Movement[];
+  processing: { type: 'SCREENING' | 'GRINDING' | 'MIXING'; count: number; inputQtyKg: Dec | null; outputQtyKg: Dec | null; lossQtyKg: Dec | null; productionCost: Dec | null; wagesTotal: Dec | null; operatingTotal: Dec | null; durationMinutes: number | null }[];
 }
 
 export default function DashboardPage() {
@@ -44,6 +45,12 @@ export default function DashboardPage() {
             </LinkButton>
             <LinkButton href="/sales/new" variant="success" icon={<Receipt className="size-4" />}>
               فاتورة مبيع
+            </LinkButton>
+            <LinkButton href="/screening/new" variant="secondary" icon={<Filter className="size-4" />}>
+              غربلة
+            </LinkButton>
+            <LinkButton href="/grinding/new" variant="secondary" icon={<Blend className="size-4" />}>
+              جرش أو خلط
             </LinkButton>
             <LinkButton href="/inventory" variant="secondary" icon={<Boxes className="size-4" />}>
               المخزون
@@ -155,6 +162,41 @@ export default function DashboardPage() {
           </Card>
         </div>
       </div>
+
+      <Card title="التصنيع الداخلي هالشهر">
+        <div className="grid gap-3 md:grid-cols-3">
+          {(['SCREENING', 'GRINDING', 'MIXING'] as const).map((t) => {
+            const p = data.processing.find((x) => x.type === t);
+            const label = { SCREENING: 'الغربلة', GRINDING: 'الجرش', MIXING: 'الخلط' }[t];
+            return (
+              <Link key={t} href={t === 'SCREENING' ? '/screening' : '/grinding'} className="rounded-lg border border-line p-4 text-sm hover:bg-slate-50">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-bold">{label}</span>
+                  <Badge>{p?.count ?? 0} عملية</Badge>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-xs text-muted">
+                  <div>
+                    الداخل
+                    <div className="num text-sm font-semibold text-ink">{fmtQty(p?.inputQtyKg, 'TON')}</div>
+                  </div>
+                  <div>
+                    الناتج
+                    <div className="num text-sm font-semibold text-income">{fmtQty(p?.outputQtyKg, 'TON')}</div>
+                  </div>
+                  <div>
+                    الفاقد
+                    <div className="num text-sm font-semibold text-warn">{fmtQty(p?.lossQtyKg)}</div>
+                  </div>
+                </div>
+                <div className="mt-2 text-xs text-muted">
+                  أجور ومازوت: <span className="num">{fmtSyp(toNumber(p?.wagesTotal) + toNumber(p?.operatingTotal))}</span> · تشغيل{' '}
+                  <span className="num">{((p?.durationMinutes ?? 0) / 60).toFixed(1)}</span> ساعة
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      </Card>
 
       <Card title="آخر حركات المخزون" actions={<LinkButton href="/inventory/movements" size="sm" variant="secondary">كل الحركات</LinkButton>}>
         {data.recentMovements.length === 0 ? (
