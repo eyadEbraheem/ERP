@@ -50,6 +50,14 @@ export class DashboardController {
         this.prisma.wageEntry.aggregate({ where: { voided: false, occurredAt: { gte: today } }, _sum: { amount: true } }),
       ]);
 
+    // التصنيع هالشهر حسب النوع (مواد المعمل)
+    const processing = await this.prisma.processingOperation.groupBy({
+      by: ['type'],
+      where: { status: 'ACTIVE', source: 'FACTORY', occurredAt: { gte: month } },
+      _sum: { inputQtyKg: true, outputQtyKg: true, lossQtyKg: true, productionCost: true, wagesTotal: true, operatingTotal: true, durationMinutes: true },
+      _count: true,
+    });
+
     const name = (id: string) => materials.find((m) => m.id === id)?.name ?? '—';
     let stockValue = ZERO;
     for (const m of materials) if (m.currentQtyKg.gt(0)) stockValue = stockValue.add(money(m.currentQtyKg.mul(m.avgCostPerKg)));
@@ -88,6 +96,7 @@ export class DashboardController {
       topPurchased: topPurchased.map((t) => ({ materialId: t.materialId, name: name(t.materialId), quantityKg: t._sum.quantityKg ?? ZERO })),
       topSold: topSold.map((t) => ({ materialId: t.materialId, name: name(t.materialId), quantityKg: t._sum.quantityKg ?? ZERO })),
       recentMovements: recent.map(describeMovement),
+      processing: processing.map((p) => ({ type: p.type, count: p._count, ...p._sum })),
     };
   }
 }

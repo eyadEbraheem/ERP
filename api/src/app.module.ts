@@ -22,6 +22,8 @@ import { SettingsController } from './settings/settings.controller';
 import { RolesController, UsersController } from './users/users.controller';
 import { DashboardController } from './dashboard/dashboard.controller';
 import { HealthController } from './health.controller';
+import { ProcessingService } from './processing/processing.service';
+import { ProcessingController } from './processing/processing.controller';
 
 @Module({
   imports: [PrismaModule],
@@ -35,6 +37,7 @@ import { HealthController } from './health.controller';
     InventoryController,
     PurchasesController,
     SalesController,
+    ProcessingController,
     CashController,
     SettingsController,
     UsersController,
@@ -52,6 +55,7 @@ import { HealthController } from './health.controller';
     PartiesService,
     PurchasesService,
     SalesService,
+    ProcessingService,
   ],
 })
 export class AppModule {}
