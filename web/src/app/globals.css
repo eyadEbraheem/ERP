@@ -46,6 +46,19 @@ input[type='number']::-webkit-outer-spin-button {
   margin: 0;
 }
 
+@page {
+  margin: 10mm;
+}
+
+/* التقارير العريضة بتنطبع بالعرض، والفواتير بالطول */
+@page report {
+  size: A4 landscape;
+}
+
+.print-landscape {
+  page: report;
+}
+
 @media print {
   .no-print {
     display: none !important;

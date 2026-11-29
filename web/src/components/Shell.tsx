@@ -49,7 +49,7 @@ const NAV: NavItem[] = [
   { href: '/cash', label: 'الصندوق', icon: <Wallet className="size-5" />, permission: 'cash.view' },
   { href: '/suppliers', label: 'الموردون', icon: <Truck className="size-5" />, permission: 'suppliers.view' },
   { href: '/customers', label: 'الزبائن', icon: <Users className="size-5" />, permission: 'customers.view' },
-  { href: '/reports', label: 'التقارير', icon: <ChartColumn className="size-5" />, phase: 4 },
+  { href: '/reports', label: 'التقارير', icon: <ChartColumn className="size-5" />, permission: 'reports.view' },
   { href: '/assistant', label: 'المساعد الذكي', icon: <Bot className="size-5" />, phase: 6 },
   { href: '/settings', label: 'الإعدادات', icon: <Settings className="size-5" />, permission: 'settings.view' },
 ];

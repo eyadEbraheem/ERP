@@ -7,6 +7,17 @@ import { fmtDateTime, fmtQty, fmtSyp, MATERIAL_TYPES, MOVEMENT_TYPES, toNumber }
 import type { Dec, Movement, Unit } from '@/lib/types';
 import { Badge, Card, EmptyState, ErrorBox, LinkButton, PageHeader, Spinner, StatCard, cx } from '@/components/ui';
 import { MovementSource } from '@/components/MovementSource';
+import { Bars, TimeLines } from '@/components/Charts';
+
+interface ChartsData {
+  daily: { date: string; purchases: number; sales: number; stockIn: number; stockOut: number }[];
+  monthly: { month: string; purchases: number; sales: number; salesMargin: number; servicesRevenue: number; servicesProfit: number }[];
+  servicesByType: { type: string; revenue: number; profit: number }[];
+}
+
+const MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب', 'أيلول', 'تشرين الأول', 'تشرين الثاني', 'كانون الأول'];
+const dayFmt = (k: string) => `${Number(k.slice(8, 10))}/${Number(k.slice(5, 7))}`;
+const monthFmt = (k: string) => MONTHS[Number(k.slice(5, 7)) - 1] ?? k;
 
 interface Summary {
   cashBalance: Dec;
@@ -28,6 +39,7 @@ interface Summary {
 
 export default function DashboardPage() {
   const { data, error, loading, reload } = useApi<Summary>('/dashboard/summary');
+  const charts = useApi<ChartsData>('/dashboard/charts');
 
   if (loading && !data) return <Spinner />;
   if (error) return <ErrorBox message={error} onRetry={reload} />;
@@ -118,6 +130,63 @@ export default function DashboardPage() {
           href="/wages"
         />
       </div>
+
+      {charts.data && (
+        <div className="grid gap-6 xl:grid-cols-2">
+          <TimeLines
+            title="المشتريات والمبيعات اليومية"
+            subtitle="آخر 30 يوم، بالليرة"
+            rows={charts.data.daily}
+            x="date"
+            xLabel="اليوم"
+            series={[
+              { key: 'purchases', label: 'المشتريات' },
+              { key: 'sales', label: 'المبيعات' },
+            ]}
+            unit="ل.س"
+            labelFmt={dayFmt}
+          />
+          <Bars
+            title="الأداء الشهري: الربح"
+            subtitle="ربح المبيعات وربح الخدمات، آخر 12 شهر"
+            rows={charts.data.monthly}
+            x="month"
+            xLabel="الشهر"
+            series={[
+              { key: 'salesMargin', label: 'ربح المبيعات' },
+              { key: 'servicesProfit', label: 'ربح الخدمات' },
+            ]}
+            unit="ل.س"
+            stacked
+            labelFmt={monthFmt}
+          />
+          <Bars
+            title="إيرادات الخدمات حسب النوع"
+            subtitle="هالشهر، فواتير الزبائن والربح"
+            rows={charts.data.servicesByType}
+            x="type"
+            xLabel="الخدمة"
+            series={[
+              { key: 'revenue', label: 'الفواتير' },
+              { key: 'profit', label: 'الربح' },
+            ]}
+            unit="ل.س"
+          />
+          <Bars
+            title="حركة المخزون"
+            subtitle="الكميات الداخلة والخارجة، آخر 30 يوم بالكيلو"
+            rows={charts.data.daily}
+            x="date"
+            xLabel="اليوم"
+            series={[
+              { key: 'stockIn', label: 'داخل' },
+              { key: 'stockOut', label: 'خارج' },
+            ]}
+            unit="كغ"
+            labelFmt={dayFmt}
+          />
+        </div>
+      )}
 
       <div className="grid gap-6 xl:grid-cols-3">
         <Card title="المخزون" className="xl:col-span-2" actions={<LinkButton href="/inventory" size="sm" variant="secondary">كل المواد</LinkButton>}>

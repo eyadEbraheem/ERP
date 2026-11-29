@@ -85,6 +85,8 @@ const CASH_LABEL: Record<string, string> = {
 };
 const MAT_TYPE: Record<string, string> = { RAW: 'خام', PROCESSED: 'معالجة', FINAL: 'منتج نهائي' };
 
+/** رقم بفواصل الآلاف للنصوص (الملاحظات) */
+const n = (v: Dec) => Number(v.toFixed(2)).toLocaleString('en-US', { maximumFractionDigits: 2 });
 const pct = (part: Dec, whole: Dec) => (whole.isZero() ? ZERO : part.div(whole).mul(100).toDecimalPlaces(2));
 const sumBy = <T>(rows: T[], f: (r: T) => Dec | null | undefined) => rows.reduce((a, r) => a.add(f(r) ?? ZERO), ZERO);
 
@@ -186,11 +188,11 @@ export class ReportsService {
       { item: 'إيراد المبيعات', amount: sales._sum.subtotal ?? ZERO, note: `${sales._count} فاتورة` },
       { item: '− تكلفة البضاعة المباعة', amount: (sales._sum.cogsTotal ?? ZERO).neg(), note: 'بالمتوسط المرجّح، وفيها أجور الشراء وتكاليف التصنيع' },
       { item: '− أجور عمال فواتير المبيع', amount: (sales._sum.wages ?? ZERO).neg(), note: '' },
-      { item: '= ربح المبيعات', amount: salesMargin, note: pct(salesMargin, sales._sum.subtotal ?? ZERO).toString() + '% من الإيراد' },
+      { item: '= ربح المبيعات', amount: salesMargin, note: `هامش ${pct(salesMargin, sales._sum.subtotal ?? ZERO).toString()}% من الإيراد` },
       ...(['SCREENING', 'GRINDING', 'MIXING'] as const).map((t) => ({
         item: `ربح خدمات ال${TYPE_LABEL[t]}`,
         amount: svc(t)?._sum.serviceProfit ?? ZERO,
-        note: `${svc(t)?._count ?? 0} خدمة · فواتير ${money(svc(t)?._sum.billTotal ?? ZERO).toString()} − تكاليف ${money((svc(t)?._sum.wagesTotal ?? ZERO).add(svc(t)?._sum.operatingTotal ?? ZERO)).toString()}`,
+        note: `${svc(t)?._count ?? 0} خدمة · فواتير ${n(svc(t)?._sum.billTotal ?? ZERO)} ل.س · تكاليف ${n((svc(t)?._sum.wagesTotal ?? ZERO).add(svc(t)?._sum.operatingTotal ?? ZERO))} ل.س`,
       })),
       { item: '= ربح الخدمات', amount: servicesProfit, note: '' },
       { item: '± فروقات الجرد', amount: adjustments, note: 'قيمة النقص أو الزيادة بالمخزون' },

@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CashService } from '../cash/cash.service';
 import { Can } from '../auth/decorators';
 import { money, ZERO } from '../common/decimal';
+import { Prisma } from '../generated/prisma/client';
 import { describeMovement, movementInclude } from '../masters/materials.service';
 
 function startOfDay(d = new Date()) {
@@ -16,6 +17,65 @@ export class DashboardController {
     private readonly prisma: PrismaService,
     private readonly cash: CashService,
   ) {}
+
+  /** بيانات الرسوم البيانية */
+  @Get('charts')
+  @Can('dashboard.view')
+  async charts() {
+    const today = startOfDay();
+    const d30 = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29);
+    const m12 = new Date(today.getFullYear(), today.getMonth() - 11, 1);
+    const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    type Row = { d: Date; v: Prisma.Decimal | null };
+    const [pur, sal, stockIn, stockOut, mPur, mSal, mSvc, svcType] = await Promise.all([
+      this.prisma.$queryRaw<Row[]>`SELECT date_trunc('day', "occurredAt") d, SUM(subtotal) v FROM "PurchaseInvoice" WHERE status='ACTIVE' AND "occurredAt" >= ${d30} GROUP BY 1`,
+      this.prisma.$queryRaw<Row[]>`SELECT date_trunc('day', "occurredAt") d, SUM(subtotal) v FROM "SalesInvoice" WHERE status='ACTIVE' AND "occurredAt" >= ${d30} GROUP BY 1`,
+      this.prisma.$queryRaw<Row[]>`SELECT date_trunc('day', "occurredAt") d, SUM("quantityKg") v FROM "StockMovement" WHERE "quantityKg" > 0 AND "reversesId" IS NULL AND "occurredAt" >= ${d30} GROUP BY 1`,
+      this.prisma.$queryRaw<Row[]>`SELECT date_trunc('day', "occurredAt") d, -SUM("quantityKg") v FROM "StockMovement" WHERE "quantityKg" < 0 AND "reversesId" IS NULL AND "occurredAt" >= ${d30} GROUP BY 1`,
+      this.prisma.$queryRaw<Row[]>`SELECT date_trunc('month', "occurredAt") d, SUM(subtotal) v FROM "PurchaseInvoice" WHERE status='ACTIVE' AND "occurredAt" >= ${m12} GROUP BY 1`,
+      this.prisma.$queryRaw<(Row & { m: Prisma.Decimal | null })[]>`SELECT date_trunc('month', "occurredAt") d, SUM(subtotal) v, SUM(margin) m FROM "SalesInvoice" WHERE status='ACTIVE' AND "occurredAt" >= ${m12} GROUP BY 1`,
+      this.prisma.$queryRaw<(Row & { b: Prisma.Decimal | null })[]>`SELECT date_trunc('month', "occurredAt") d, SUM("serviceProfit") v, SUM("billTotal") b FROM "ProcessingOperation" WHERE status='ACTIVE' AND source='CUSTOMER' AND "occurredAt" >= ${m12} GROUP BY 1`,
+      this.prisma.processingOperation.groupBy({
+        by: ['type'],
+        where: { status: 'ACTIVE', source: 'CUSTOMER', occurredAt: { gte: new Date(today.getFullYear(), today.getMonth(), 1) } },
+        _sum: { billTotal: true, serviceProfit: true },
+      }),
+    ]);
+    const at = (rows: Row[], k: string) => {
+      const r = rows.find((x) => key(new Date(x.d)) === k);
+      return r?.v ? Number(r.v) : 0;
+    };
+    const daily = [];
+    for (let i = 0; i < 30; i++) {
+      const d = new Date(d30.getFullYear(), d30.getMonth(), d30.getDate() + i);
+      const k = key(d);
+      daily.push({ date: k, purchases: at(pur, k), sales: at(sal, k), stockIn: at(stockIn, k), stockOut: at(stockOut, k) });
+    }
+    const monthly = [];
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(m12.getFullYear(), m12.getMonth() + i, 1);
+      const k = key(d);
+      const s = mSal.find((x) => key(new Date(x.d)) === k);
+      const v = mSvc.find((x) => key(new Date(x.d)) === k);
+      monthly.push({
+        month: k.slice(0, 7),
+        purchases: at(mPur, k),
+        sales: s?.v ? Number(s.v) : 0,
+        salesMargin: s?.m ? Number(s.m) : 0,
+        servicesRevenue: v?.b ? Number(v.b) : 0,
+        servicesProfit: v?.v ? Number(v.v) : 0,
+      });
+    }
+    const label: Record<string, string> = { SCREENING: 'غربلة', GRINDING: 'جرش', MIXING: 'خلط' };
+    return {
+      daily,
+      monthly,
+      servicesByType: (['SCREENING', 'GRINDING', 'MIXING'] as const).map((t) => {
+        const x = svcType.find((y) => y.type === t);
+        return { type: label[t], revenue: Number(x?._sum.billTotal ?? 0), profit: Number(x?._sum.serviceProfit ?? 0) };
+      }),
+    };
+  }
 
   @Get('summary')
   @Can('dashboard.view')
