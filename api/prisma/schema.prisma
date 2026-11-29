@@ -1,0 +1,684 @@
+// FeedMaster ERP — مخطط قاعدة البيانات
+// المرجع: docs/00-design.md
+//
+// القواعد العامة:
+// - المبالغ بالليرة السورية Decimal(18,2). ما في float نهائياً.
+// - الكميات بالكيلو Decimal(18,3). الطن بيتحوّل لكيلو وقت الإدخال.
+// - تكلفة الكيلو وأسعار الصرف Decimal(18,6).
+// - StockMovement و CashTransaction سجلات ما بتنحذف. الإلغاء بحركة عكسية (reversesId).
+// - sourceKey فريد بكل حركة، فمستحيل تتكرر حركة مخزون أو صندوق لنفس المصدر.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── التعدادات ─────────────────────────────
+
+enum MaterialType {
+  RAW // خام
+  PROCESSED // معالجة
+  FINAL // منتج نهائي
+}
+
+enum Unit {
+  KG
+  TON
+}
+
+enum DocStatus {
+  ACTIVE
+  CANCELLED
+  REPLACED // انعدّلت، والنسخة الجديدة إلها replacesId
+}
+
+enum MachineType {
+  SCREENER // غربال
+  GRINDER // جاروشة
+  MIXER // خلاط
+}
+
+enum ProcessType {
+  SCREENING // غربلة
+  GRINDING // جرش
+  MIXING // خلط
+}
+
+enum MaterialSource {
+  FACTORY // مخزون المعمل
+  CUSTOMER // مواد زبون
+}
+
+enum MovementType {
+  OPENING // رصيد افتتاحي
+  PURCHASE // شراء
+  SALE // مبيع
+  PROCESS_CONSUME // استهلاك تصنيع داخلي
+  PROCESS_OUTPUT // ناتج تصنيع داخلي
+  ADJUSTMENT // تسوية جرد
+}
+
+enum OperatingCostKind {
+  DIESEL // مازوت
+  OTHER // مواد تشغيل تانية
+}
+
+enum CashDirection {
+  IN
+  OUT
+}
+
+enum CashCategory {
+  SALE_RECEIPT
+  SERVICE_RECEIPT
+  PURCHASE_PAYMENT
+  WAGES
+  DIESEL
+  OTHER_OPERATING
+  OPENING
+  OWNER_DEPOSIT
+  OWNER_WITHDRAWAL
+}
+
+enum PaymentDirection {
+  IN // من زبون
+  OUT // لمورد
+}
+
+// ───────────────────────────── المستخدمين والصلاحيات ─────────────────────────────
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  username     String    @unique
+  fullName     String
+  passwordHash String
+  active       Boolean   @default(true)
+  roleId       String    @db.Uuid
+  role         Role      @relation(fields: [roleId], references: [id])
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions  Session[]
+  auditLogs AuditLog[]
+}
+
+model Role {
+  id          String           @id @default(uuid()) @db.Uuid
+  code        String           @unique // ADMIN أو كود يختاره المدير
+  name        String
+  isSystem    Boolean          @default(false) // دور المدير ما بينحذف ولا بيتعدّل
+  createdAt   DateTime         @default(now())
+  users       User[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  code        String           @id // مثال: purchases.create
+  module      String
+  action      String
+  description String
+  roles       RolePermission[]
+}
+
+model RolePermission {
+  roleId         String     @db.Uuid
+  permissionCode String
+  role           Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission     Permission @relation(fields: [permissionCode], references: [code], onDelete: Cascade)
+
+  @@id([roleId, permissionCode])
+}
+
+model Session {
+  id         String   @id @default(uuid()) @db.Uuid
+  tokenHash  String   @unique
+  userId     String   @db.Uuid
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  ip         String?
+  userAgent  String?
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @db.Uuid
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String // create / update / cancel / replace / login / ...
+  entity     String // PurchaseInvoice / Material / ...
+  entityId   String?
+  before     Json?
+  after      Json?
+  reason     String?
+  ip         String?
+  occurredAt DateTime @default(now())
+
+  @@index([entity, entityId])
+  @@index([occurredAt])
+}
+
+// ───────────────────────────── البيانات الأساسية ─────────────────────────────
+
+model Material {
+  id             String       @id @default(uuid()) @db.Uuid
+  name           String       @unique
+  type           MaterialType
+  displayUnit    Unit         @default(KG)
+  minStockKg     Decimal      @default(0) @db.Decimal(18, 3)
+  // الكمية والمتوسط الحاليين = آخر حركة. بيتحدّثوا بنفس transaction الحركة.
+  currentQtyKg   Decimal      @default(0) @db.Decimal(18, 3)
+  avgCostPerKg   Decimal      @default(0) @db.Decimal(18, 6)
+  lastMovementAt DateTime?
+  active         Boolean      @default(true)
+  notes          String?
+  isDemo         Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  movements       StockMovement[]
+  purchaseLines   PurchaseLine[]
+  salesLines      SalesLine[]
+  operationInputs OperationInput[]
+  operationOutput ProcessingOperation[]
+  openingLines    OpeningBalanceLine[]
+  stockCountLines StockCountLine[]
+}
+
+model Machine {
+  id         String                @id @default(uuid()) @db.Uuid
+  name       String                @unique
+  type       MachineType
+  active     Boolean               @default(true)
+  createdAt  DateTime              @default(now())
+  operations ProcessingOperation[]
+}
+
+model Supplier {
+  id        String            @id @default(uuid()) @db.Uuid
+  name      String            @unique
+  phone     String?
+  address   String?
+  notes     String?
+  active    Boolean           @default(true)
+  isDemo    Boolean           @default(false)
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  invoices  PurchaseInvoice[]
+}
+
+model Customer {
+  id         String                @id @default(uuid()) @db.Uuid
+  name       String                @unique
+  phone      String?
+  address    String?
+  notes      String?
+  active     Boolean               @default(true)
+  isDemo     Boolean               @default(false)
+  createdAt  DateTime              @default(now())
+  updatedAt  DateTime              @updatedAt
+  invoices   SalesInvoice[]
+  operations ProcessingOperation[]
+}
+
+// سعر الطن للخدمات. كل تغيير سطر جديد، والقديم ما بيتعدّل.
+model ServicePrice {
+  id            String      @id @default(uuid()) @db.Uuid
+  serviceType   ProcessType
+  pricePerTon   Decimal     @db.Decimal(18, 2)
+  effectiveFrom DateTime    @default(now())
+  createdById   String?     @db.Uuid
+  createdAt     DateTime    @default(now())
+
+  @@index([serviceType, effectiveFrom])
+}
+
+// سعر الدولار الحالي للعرض والمقارنة فقط. ما بيدخل بأي حساب.
+model ExchangeRateReference {
+  id          String   @id @default(uuid()) @db.Uuid
+  rate        Decimal  @db.Decimal(18, 6) // كم ليرة بالدولار
+  enteredAt   DateTime @default(now())
+  createdById String?  @db.Uuid
+  notes       String?
+
+  @@index([enteredAt])
+}
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+// عدّاد الأرقام المرجعية: PUR-2026-000001
+model ReferenceCounter {
+  prefix String
+  year   Int
+  last   Int    @default(0)
+
+  @@id([prefix, year])
+}
+
+// منع الحفظ المكرر لما ينضغط «حفظ» مرتين
+model IdempotencyKey {
+  key       String   @id
+  userId    String   @db.Uuid
+  entity    String
+  entityId  String
+  createdAt DateTime @default(now())
+}
+
+// ───────────────────────────── فواتير الشراء ─────────────────────────────
+
+model PurchaseInvoice {
+  id            String    @id @default(uuid()) @db.Uuid
+  refNo         String    @unique
+  occurredAt    DateTime
+  supplierId    String    @db.Uuid
+  supplier      Supplier  @relation(fields: [supplierId], references: [id])
+  // قيمة المواد = المبلغ المستحق للمورد
+  subtotal      Decimal   @db.Decimal(18, 2)
+  // أجور العمال (اختياري). بتنضاف لتكلفة المواد حسب الوزن (D6)
+  wages         Decimal?  @db.Decimal(18, 2)
+  // سعر الصرف وقت الفاتورة والمقابل بالدولار. ثابتين للأبد (D2)
+  exchangeRate  Decimal   @db.Decimal(18, 6)
+  usdEquivalent Decimal   @db.Decimal(18, 2)
+  notes         String?
+  status        DocStatus @default(ACTIVE)
+  replacesId    String?   @unique @db.Uuid
+  replaces      PurchaseInvoice? @relation("PurchaseReplace", fields: [replacesId], references: [id])
+  replacedBy    PurchaseInvoice? @relation("PurchaseReplace")
+  createdById   String    @db.Uuid
+  createdAt     DateTime  @default(now())
+  cancelledById String?   @db.Uuid
+  cancelledAt   DateTime?
+  cancelReason  String?
+  isDemo        Boolean   @default(false)
+
+  lines    PurchaseLine[]
+  payments Payment[]
+  wageRows WageEntry[]
+
+  @@index([occurredAt])
+  @@index([supplierId])
+  @@index([status])
+}
+
+model PurchaseLine {
+  id            String          @id @default(uuid()) @db.Uuid
+  invoiceId     String          @db.Uuid
+  invoice       PurchaseInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  lineNo        Int
+  materialId    String          @db.Uuid
+  material      Material        @relation(fields: [materialId], references: [id])
+  quantityKg    Decimal         @db.Decimal(18, 3)
+  displayUnit   Unit
+  unitPrice     Decimal         @db.Decimal(18, 2) // سعر الوحدة المعروضة (كغ أو طن)
+  lineTotal     Decimal         @db.Decimal(18, 2)
+  wageShare     Decimal         @default(0) @db.Decimal(18, 2)
+  unitCostPerKg Decimal         @db.Decimal(18, 6) // (lineTotal + wageShare) / quantityKg
+
+  movements StockMovement[]
+
+  @@unique([invoiceId, lineNo])
+}
+
+// ───────────────────────────── فواتير المبيع ─────────────────────────────
+
+model SalesInvoice {
+  id            String    @id @default(uuid()) @db.Uuid
+  refNo         String    @unique
+  occurredAt    DateTime
+  customerId    String    @db.Uuid
+  customer      Customer  @relation(fields: [customerId], references: [id])
+  subtotal      Decimal   @db.Decimal(18, 2) // قيمة البيع = المبلغ المستحق من الزبون
+  wages         Decimal?  @db.Decimal(18, 2) // مصروف على هامش المبيع (D7)
+  // مشتقّة، بتتحدّث بإعادة الحساب
+  cogsTotal     Decimal   @default(0) @db.Decimal(18, 2)
+  margin        Decimal   @default(0) @db.Decimal(18, 2) // subtotal − cogs − wages
+  exchangeRate  Decimal   @db.Decimal(18, 6)
+  usdEquivalent Decimal   @db.Decimal(18, 2)
+  notes         String?
+  status        DocStatus @default(ACTIVE)
+  replacesId    String?   @unique @db.Uuid
+  replaces      SalesInvoice? @relation("SalesReplace", fields: [replacesId], references: [id])
+  replacedBy    SalesInvoice? @relation("SalesReplace")
+  createdById   String    @db.Uuid
+  createdAt     DateTime  @default(now())
+  cancelledById String?   @db.Uuid
+  cancelledAt   DateTime?
+  cancelReason  String?
+  isDemo        Boolean   @default(false)
+
+  lines    SalesLine[]
+  payments Payment[]
+  wageRows WageEntry[]
+
+  @@index([occurredAt])
+  @@index([customerId])
+  @@index([status])
+}
+
+model SalesLine {
+  id            String       @id @default(uuid()) @db.Uuid
+  invoiceId     String       @db.Uuid
+  invoice       SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  lineNo        Int
+  materialId    String       @db.Uuid
+  material      Material     @relation(fields: [materialId], references: [id])
+  quantityKg    Decimal      @db.Decimal(18, 3)
+  displayUnit   Unit
+  unitPrice     Decimal      @db.Decimal(18, 2)
+  lineTotal     Decimal      @db.Decimal(18, 2)
+  // مشتقّة، بتتحدّث بإعادة الحساب
+  unitCostPerKg Decimal      @default(0) @db.Decimal(18, 6)
+  costTotal     Decimal      @default(0) @db.Decimal(18, 2)
+  margin        Decimal      @default(0) @db.Decimal(18, 2)
+
+  movements StockMovement[]
+
+  @@unique([invoiceId, lineNo])
+}
+
+// ───────────────────────────── عمليات التشغيل ─────────────────────────────
+
+model ProcessingOperation {
+  id               String         @id @default(uuid()) @db.Uuid
+  refNo            String         @unique
+  type             ProcessType
+  machineId        String         @db.Uuid
+  machine          Machine        @relation(fields: [machineId], references: [id])
+  occurredAt       DateTime
+  source           MaterialSource
+  customerId       String?        @db.Uuid
+  customer         Customer?      @relation(fields: [customerId], references: [id])
+  durationMinutes  Int            @default(0)
+  inputQtyKg       Decimal        @db.Decimal(18, 3)
+  outputQtyKg      Decimal        @db.Decimal(18, 3)
+  lossQtyKg        Decimal        @db.Decimal(18, 3)
+  // مخزون المعمل (مشتقّة، بتتحدّث بإعادة الحساب)
+  outputMaterialId String?        @db.Uuid
+  outputMaterial   Material?      @relation(fields: [outputMaterialId], references: [id])
+  inputCost        Decimal        @default(0) @db.Decimal(18, 2)
+  productionCost   Decimal        @default(0) @db.Decimal(18, 2) // inputCost + wages + operating
+  outputCostPerKg  Decimal        @default(0) @db.Decimal(18, 6)
+  // تكاليف التشغيل المجمّعة للعرض والتقارير
+  wagesTotal       Decimal        @default(0) @db.Decimal(18, 2)
+  operatingTotal   Decimal        @default(0) @db.Decimal(18, 2)
+  // خدمة زبون
+  pricePerTon      Decimal?       @db.Decimal(18, 2) // السعر المحفوظ للأبد
+  priceOverridden  Boolean        @default(false)
+  serviceFee       Decimal?       @db.Decimal(18, 2)
+  serviceProfit    Decimal?       @db.Decimal(18, 2)
+  notes            String?
+  status           DocStatus      @default(ACTIVE)
+  replacesId       String?        @unique @db.Uuid
+  replaces         ProcessingOperation? @relation("OperationReplace", fields: [replacesId], references: [id])
+  replacedBy       ProcessingOperation? @relation("OperationReplace")
+  createdById      String         @db.Uuid
+  createdAt        DateTime       @default(now())
+  cancelledById    String?        @db.Uuid
+  cancelledAt      DateTime?
+  cancelReason     String?
+  isDemo           Boolean        @default(false)
+
+  inputs         OperationInput[]
+  operatingCosts OperatingCost[]
+  wageRows       WageEntry[]
+  payments       Payment[]
+  outputMoves    StockMovement[]  @relation("OperationOutput")
+
+  @@index([occurredAt])
+  @@index([type, source])
+  @@index([machineId])
+  @@index([customerId])
+  @@index([status])
+}
+
+model OperationInput {
+  id                   String              @id @default(uuid()) @db.Uuid
+  operationId          String              @db.Uuid
+  operation            ProcessingOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  lineNo               Int
+  // مخزون المعمل
+  materialId           String?             @db.Uuid
+  material             Material?           @relation(fields: [materialId], references: [id])
+  // مواد الزبون: بيان فقط، بدون حركة مخزون
+  customerMaterialName String?
+  quantityKg           Decimal             @db.Decimal(18, 3)
+  displayUnit          Unit
+  // مشتقّة للمعمل
+  unitCostPerKg        Decimal             @default(0) @db.Decimal(18, 6)
+  costTotal            Decimal             @default(0) @db.Decimal(18, 2)
+
+  movements StockMovement[]
+
+  @@unique([operationId, lineNo])
+}
+
+// المازوت ومواد التشغيل التانية
+model OperatingCost {
+  id          String              @id @default(uuid()) @db.Uuid
+  operationId String              @db.Uuid
+  operation   ProcessingOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  kind        OperatingCostKind
+  description String?
+  quantity    Decimal?            @db.Decimal(18, 3) // لترات المازوت مثلاً
+  unitPrice   Decimal?            @db.Decimal(18, 2) // سعر اللتر
+  amount      Decimal             @db.Decimal(18, 2) // quantity × unitPrice
+  occurredAt  DateTime
+  voided      Boolean             @default(false)
+
+  cash CashTransaction[]
+
+  @@index([occurredAt])
+}
+
+// أجور العمال، مربوطة بعملية وحدة بالضبط
+model WageEntry {
+  id                String               @id @default(uuid()) @db.Uuid
+  amount            Decimal              @db.Decimal(18, 2)
+  occurredAt        DateTime
+  purchaseInvoiceId String?              @unique @db.Uuid
+  purchaseInvoice   PurchaseInvoice?     @relation(fields: [purchaseInvoiceId], references: [id])
+  salesInvoiceId    String?              @unique @db.Uuid
+  salesInvoice      SalesInvoice?        @relation(fields: [salesInvoiceId], references: [id])
+  operationId       String?              @unique @db.Uuid
+  operation         ProcessingOperation? @relation(fields: [operationId], references: [id])
+  voided            Boolean              @default(false)
+  createdAt         DateTime             @default(now())
+
+  cash CashTransaction[]
+
+  @@index([occurredAt])
+}
+
+// ───────────────────────────── الرصيد الافتتاحي والجرد ─────────────────────────────
+
+model OpeningBalance {
+  id            String    @id @default(uuid()) @db.Uuid
+  refNo         String    @unique
+  occurredAt    DateTime
+  cashAmount    Decimal?  @db.Decimal(18, 2)
+  notes         String?
+  status        DocStatus @default(ACTIVE)
+  createdById   String    @db.Uuid
+  createdAt     DateTime  @default(now())
+  cancelledById String?   @db.Uuid
+  cancelledAt   DateTime?
+  cancelReason  String?
+  isDemo        Boolean   @default(false)
+
+  lines OpeningBalanceLine[]
+  cash  CashTransaction[]
+}
+
+model OpeningBalanceLine {
+  id            String         @id @default(uuid()) @db.Uuid
+  openingId     String         @db.Uuid
+  opening       OpeningBalance @relation(fields: [openingId], references: [id], onDelete: Cascade)
+  lineNo        Int
+  materialId    String         @db.Uuid
+  material      Material       @relation(fields: [materialId], references: [id])
+  quantityKg    Decimal        @db.Decimal(18, 3)
+  displayUnit   Unit
+  unitCostPerKg Decimal        @db.Decimal(18, 6)
+
+  movements StockMovement[]
+
+  @@unique([openingId, lineNo])
+}
+
+model StockCount {
+  id            String    @id @default(uuid()) @db.Uuid
+  refNo         String    @unique
+  occurredAt    DateTime
+  notes         String?
+  status        DocStatus @default(ACTIVE)
+  createdById   String    @db.Uuid
+  createdAt     DateTime  @default(now())
+  cancelledById String?   @db.Uuid
+  cancelledAt   DateTime?
+  cancelReason  String?
+
+  lines StockCountLine[]
+}
+
+model StockCountLine {
+  id            String     @id @default(uuid()) @db.Uuid
+  countId       String     @db.Uuid
+  count         StockCount @relation(fields: [countId], references: [id], onDelete: Cascade)
+  lineNo        Int
+  materialId    String     @db.Uuid
+  material      Material   @relation(fields: [materialId], references: [id])
+  systemQtyKg   Decimal    @db.Decimal(18, 3) // الكمية بالنظام لحظة الجرد
+  countedQtyKg  Decimal    @db.Decimal(18, 3) // الكمية الفعلية
+  diffKg        Decimal    @db.Decimal(18, 3)
+  // مشتقّة: قيمة الفرق بمتوسط التكلفة
+  unitCostPerKg Decimal    @default(0) @db.Decimal(18, 6)
+  diffValue     Decimal    @default(0) @db.Decimal(18, 2)
+
+  movements StockMovement[]
+
+  @@unique([countId, lineNo])
+}
+
+// ───────────────────────────── سجل حركات المخزون ─────────────────────────────
+
+model StockMovement {
+  id            String       @id @default(uuid()) @db.Uuid
+  // ترتيب ثابت: بالتاريخ، وبعدين بـ seq (الاستهلاك قبل الناتج بنفس العملية)
+  seq           Int          @unique @default(autoincrement())
+  occurredAt    DateTime
+  materialId    String       @db.Uuid
+  material      Material     @relation(fields: [materialId], references: [id])
+  type          MovementType
+  quantityKg    Decimal      @db.Decimal(18, 3) // موجب = دخول، سالب = خروج
+  // مشتقّة للإخراج وناتج التصنيع، ثابتة للشراء والافتتاحي
+  unitCostPerKg Decimal      @db.Decimal(18, 6)
+  totalCost     Decimal      @db.Decimal(18, 2)
+  qtyAfterKg    Decimal      @db.Decimal(18, 3)
+  avgCostAfter  Decimal      @db.Decimal(18, 6)
+  // فريد لكل مصدر: PL:<lineId> ، SL:<lineId> ، OI:<inputId> ، OO:<operationId> ، OB:<lineId> ، SC:<lineId> ، REV:<movementId>
+  sourceKey     String       @unique
+  purchaseLineId String?        @db.Uuid
+  purchaseLine   PurchaseLine?  @relation(fields: [purchaseLineId], references: [id])
+  salesLineId    String?        @db.Uuid
+  salesLine      SalesLine?     @relation(fields: [salesLineId], references: [id])
+  operationInputId String?         @db.Uuid
+  operationInput   OperationInput? @relation(fields: [operationInputId], references: [id])
+  outputOperationId String?              @db.Uuid
+  outputOperation   ProcessingOperation? @relation("OperationOutput", fields: [outputOperationId], references: [id])
+  openingLineId  String?             @db.Uuid
+  openingLine    OpeningBalanceLine? @relation(fields: [openingLineId], references: [id])
+  stockCountLineId String?         @db.Uuid
+  stockCountLine   StockCountLine? @relation(fields: [stockCountLineId], references: [id])
+  // الحركة العكسية بتاخد تاريخ الأصلية (D17)
+  reversesId    String?        @unique @db.Uuid
+  reverses      StockMovement? @relation("MovementReversal", fields: [reversesId], references: [id])
+  reversedBy    StockMovement? @relation("MovementReversal")
+  createdById   String?        @db.Uuid
+  createdAt     DateTime       @default(now())
+
+  @@index([materialId, occurredAt, seq])
+  @@index([occurredAt, seq])
+  @@index([type])
+}
+
+// ───────────────────────────── الدفعات والصندوق ─────────────────────────────
+
+model Payment {
+  id                String               @id @default(uuid()) @db.Uuid
+  direction         PaymentDirection
+  amount            Decimal              @db.Decimal(18, 2)
+  paidAt            DateTime
+  purchaseInvoiceId String?              @db.Uuid
+  purchaseInvoice   PurchaseInvoice?     @relation(fields: [purchaseInvoiceId], references: [id])
+  salesInvoiceId    String?              @db.Uuid
+  salesInvoice      SalesInvoice?        @relation(fields: [salesInvoiceId], references: [id])
+  operationId       String?              @db.Uuid
+  operation         ProcessingOperation? @relation(fields: [operationId], references: [id])
+  notes             String?
+  voided            Boolean              @default(false)
+  createdById       String               @db.Uuid
+  createdAt         DateTime             @default(now())
+
+  cash CashTransaction[]
+
+  @@index([paidAt])
+}
+
+model OwnerCashEntry {
+  id            String        @id @default(uuid()) @db.Uuid
+  refNo         String        @unique
+  direction     CashDirection // IN إيداع، OUT سحب
+  amount        Decimal       @db.Decimal(18, 2)
+  occurredAt    DateTime
+  notes         String?
+  status        DocStatus     @default(ACTIVE)
+  createdById   String        @db.Uuid
+  createdAt     DateTime      @default(now())
+  cancelledById String?       @db.Uuid
+  cancelledAt   DateTime?
+  cancelReason  String?
+
+  cash CashTransaction[]
+}
+
+model CashTransaction {
+  id              String          @id @default(uuid()) @db.Uuid
+  seq             Int             @unique @default(autoincrement())
+  occurredAt      DateTime
+  direction       CashDirection
+  amount          Decimal         @db.Decimal(18, 2) // دايماً موجب، والاتجاه بـ direction
+  category        CashCategory
+  description     String?
+  // فريد لكل مصدر: PAY:<id> ، WAGE:<id> ، OPC:<id> ، OWN:<id> ، OPEN:<id> ، REV:<cashId>
+  sourceKey       String          @unique
+  paymentId       String?         @db.Uuid
+  payment         Payment?        @relation(fields: [paymentId], references: [id])
+  wageEntryId     String?         @db.Uuid
+  wageEntry       WageEntry?      @relation(fields: [wageEntryId], references: [id])
+  operatingCostId String?         @db.Uuid
+  operatingCost   OperatingCost?  @relation(fields: [operatingCostId], references: [id])
+  ownerEntryId    String?         @db.Uuid
+  ownerEntry      OwnerCashEntry? @relation(fields: [ownerEntryId], references: [id])
+  openingId       String?         @db.Uuid
+  opening         OpeningBalance? @relation(fields: [openingId], references: [id])
+  reversesId      String?          @unique @db.Uuid
+  reverses        CashTransaction? @relation("CashReversal", fields: [reversesId], references: [id])
+  reversedBy      CashTransaction? @relation("CashReversal")
+  createdById     String?         @db.Uuid
+  createdAt       DateTime        @default(now())
+
+  @@index([occurredAt, seq])
+  @@index([category])
+}
