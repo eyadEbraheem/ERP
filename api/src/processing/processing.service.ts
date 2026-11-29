@@ -11,6 +11,10 @@ import { nextRef, RefPrefix } from '../common/reference';
 import { findIdempotent, saveIdempotent } from '../common/idempotency';
 import { MachineType, Prisma, ProcessType, Unit } from '../generated/prisma/client';
 import type { SaveResult } from '../purchases/purchases.service';
+import { PaymentsService } from '../cash/payments.service';
+import { ServicePricesService } from '../settings/service-prices.service';
+import { hasPermission } from '../auth/auth.guard';
+import { forbidden } from '../common/errors';
 
 /**
  * عمليات الغربلة والجرش والخلط (المرحلة 2: مواد المعمل).
@@ -18,6 +22,10 @@ import type { SaveResult } from '../purchases/purchases.service';
  * تكلفة الإنتاج (D8) = تكلفة المواد الداخلة (بالمتوسط وقتها) + الأجور + المازوت + التكاليف التانية
  * تكلفة كيلو الناتج = تكلفة الإنتاج ÷ الكمية الناتجة الفعلية
  * الحساب الفعلي بيصير بـ LedgerService.recost، فأي تعديل قبل العملية بيصحّح تكلفتها تلقائياً.
+ *
+ * خدمة زبون (D9، المرحلة 3): مواد الزبون ما بتلمس المخزون أبداً.
+ * فاتورة الزبون = Σ (طن كل مادة × سعر الطن تبعها) + مبالغ إضافية بيقرّرها المدير
+ * ربح الخدمة = فاتورة الزبون − الأجور − المازوت − التكاليف التانية
  */
 
 const TYPES = ['SCREENING', 'GRINDING', 'MIXING'] as const;
@@ -35,17 +43,21 @@ export const TYPE_LABEL: Record<ProcessType, string> = { SCREENING: 'غربلة'
 
 export interface ProcessInput {
   type: ProcessType;
+  source: 'FACTORY' | 'CUSTOMER';
+  customerId: string | null;
   machineId: string;
   occurredAt: Date;
   durationMinutes: number;
-  inputs: { materialId: string; quantity: Dec; unit: Unit }[];
-  outputMaterialId: string;
-  outputQuantity: Dec;
+  inputs: { materialId: string; quantity: Dec; unit: Unit; pricePerTon: Dec | null }[];
+  outputMaterialId: string | null;
+  outputQuantity: Dec | null;
   outputUnit: Unit;
   wages: Dec | null;
   dieselLiters: Dec | null;
   dieselPrice: Dec | null;
   otherCosts: { description: string; amount: Dec }[];
+  extraCharges: { description: string; amount: Dec }[];
+  paidAmount: Dec | null;
   notes: string | null;
   idempotencyKey: string | null;
 }
@@ -53,12 +65,13 @@ export interface ProcessInput {
 export function parseProcess(input: unknown): ProcessInput {
   const o = body(input);
   const type = oneOf(o, 'type', 'نوع العملية', TYPES);
-  const source = o.source ?? 'FACTORY';
-  if (source !== 'FACTORY') invalid('خدمات الزبائن بتنضاف بالمرحلة 3', 'source');
+  const source = o.source === undefined || o.source === null || o.source === '' ? 'FACTORY' : oneOf(o, 'source', 'مصدر المادة', ['FACTORY', 'CUSTOMER'] as const);
+  const isCustomer = source === 'CUSTOMER';
   const inputs = arr(o, 'inputs', 'مادة داخلة', { min: 1, max: 30 }).map((l) => ({
     materialId: uuid(l, 'materialId', 'المادة الداخلة'),
     quantity: num(l, 'quantity', 'الكمية الداخلة', { positive: true, maxDecimals: 3 }),
     unit: oneOf(l, 'unit', 'وحدة القياس', UNITS),
+    pricePerTon: isCustomer ? optNum(l, 'pricePerTon', 'سعر الطن', { min: 0, maxDecimals: 2 }) : null,
   }));
   if (type !== 'MIXING' && inputs.length !== 1) invalid(`عملية ال${TYPE_LABEL[type]} إلها مادة داخلة وحدة`, 'inputs');
   if (type === 'MIXING' && inputs.length < 2) invalid('الخلطة لازم يكون فيها مادتين على الأقل', 'inputs');
@@ -69,28 +82,38 @@ export function parseProcess(input: unknown): ProcessInput {
   const dieselPrice = optNum(o, 'dieselPrice', 'سعر ليتر المازوت', { min: 0, maxDecimals: 2 });
   if ((dieselLiters === null) !== (dieselPrice === null)) invalid('للمازوت أدخل عدد اللترات وسعر الليتر مع بعض، أو اتركهم فاضيين', 'dieselLiters');
 
-  const otherCosts = Array.isArray(o.otherCosts)
-    ? arr(o, 'otherCosts', 'تكلفة تشغيل', { max: 20 })
-        .filter((c) => !(c.description === '' && (c.amount === '' || c.amount === null)))
-        .map((c) => ({
-          description: str(c, 'description', 'وصف التكلفة', { max: 200 }),
-          amount: num(c, 'amount', 'مبلغ التكلفة', { min: 0, maxDecimals: 2 }),
-        }))
-    : [];
+  const lines = (key: string, label: string) =>
+    Array.isArray(o[key])
+      ? arr(o, key, label, { max: 20 })
+          .filter((c) => !((c.description ?? '') === '' && (c.amount === '' || c.amount === null || c.amount === undefined)))
+          .map((c) => ({
+            description: str(c, 'description', `وصف ${label}`, { max: 200 }),
+            amount: num(c, 'amount', `مبلغ ${label}`, { min: 0, maxDecimals: 2 }),
+          }))
+      : [];
+  const otherCosts = lines('otherCosts', 'التكلفة');
+  const extraCharges = isCustomer ? lines('extraCharges', 'المبلغ الإضافي') : [];
 
   return {
     type,
+    source,
+    customerId: isCustomer ? uuid(o, 'customerId', 'الزبون') : null,
     machineId: uuid(o, 'machineId', 'الآلة'),
     occurredAt: date(o, 'occurredAt', 'تاريخ العملية'),
     durationMinutes: int(o, 'durationMinutes', 'مدة التشغيل', { min: 0, max: 24 * 60 * 7 }),
     inputs,
-    outputMaterialId: uuid(o, 'outputMaterialId', 'المادة الناتجة'),
-    outputQuantity: num(o, 'outputQuantity', 'الكمية الناتجة', { positive: true, maxDecimals: 3 }),
-    outputUnit: oneOf(o, 'outputUnit', 'وحدة الناتج', UNITS),
+    outputMaterialId: isCustomer ? null : uuid(o, 'outputMaterialId', 'المادة الناتجة'),
+    // للزبون الناتج اختياري: فاضي = نفس الداخل
+    outputQuantity: isCustomer
+      ? optNum(o, 'outputQuantity', 'الكمية الناتجة', { positive: true, maxDecimals: 3 })
+      : num(o, 'outputQuantity', 'الكمية الناتجة', { positive: true, maxDecimals: 3 }),
+    outputUnit: isCustomer && !o.outputUnit ? 'KG' : oneOf(o, 'outputUnit', 'وحدة الناتج', UNITS),
     wages: optNum(o, 'wages', 'أجور العمال', { min: 0, maxDecimals: 2 }),
     dieselLiters,
     dieselPrice,
     otherCosts,
+    extraCharges,
+    paidAmount: optNum(o, 'paidAmount', 'المبلغ المدفوع', { min: 0, maxDecimals: 2 }),
     notes: optStr(o, 'notes', 'الملاحظات', { max: 2000 }),
     idempotencyKey: optStr(o, 'idempotencyKey', 'مفتاح الحفظ', { max: 100 }),
   };
@@ -107,6 +130,8 @@ export class ProcessingService {
     private readonly ledger: LedgerService,
     private readonly cash: CashService,
     private readonly audit: AuditService,
+    private readonly payments: PaymentsService,
+    private readonly prices: ServicePricesService,
   ) {}
 
   create(ctx: RequestContext, input: ProcessInput): Promise<SaveResult> {
@@ -176,32 +201,64 @@ export class ProcessingService {
 
     const inputs = input.inputs.map((i) => ({ ...i, quantityKg: toKg(i.quantity, i.unit) }));
     const inputQtyKg = qty(sum(inputs.map((i) => i.quantityKg)));
-    const outputQtyKg = toKg(input.outputQuantity, input.outputUnit);
+    const outputQtyKg = input.outputQuantity ? toKg(input.outputQuantity, input.outputUnit) : inputQtyKg;
     // A3: الناتج ما بيكون أكبر من الداخل
     if (outputQtyKg.gt(inputQtyKg)) invalid(`الكمية الناتجة (${fmtKg(outputQtyKg)}) أكبر من الداخلة (${fmtKg(inputQtyKg)})`, 'outputQuantity');
 
-    if (input.inputs.some((i) => i.materialId === input.outputMaterialId))
-      invalid('المادة الناتجة لازم تكون غير المادة الداخلة (مثلاً شعير ← شعير مجروش)', 'outputMaterialId');
-
-    const materials = await tx.material.findMany({ where: { id: { in: [...inputs.map((i) => i.materialId), input.outputMaterialId] } } });
+    const materials = await tx.material.findMany({
+      where: { id: { in: [...inputs.map((i) => i.materialId), ...(input.outputMaterialId ? [input.outputMaterialId] : [])] } },
+    });
     const byId = new Map(materials.map((m) => [m.id, m]));
-    const out = byId.get(input.outputMaterialId);
-    if (!out) invalid('المادة الناتجة غير موجودة', 'outputMaterialId');
-    if (!out.active) invalid(`المادة «${out.name}» موقوفة`, 'outputMaterialId');
-    for (const i of inputs) {
-      const m = byId.get(i.materialId);
-      if (!m) invalid('في مادة داخلة غير موجودة', 'inputs');
-      if (!m.active) invalid(`المادة «${m.name}» موقوفة`, 'inputs');
-      // ما منسمح نستهلك أكتر من الموجود
-      if (i.quantityKg.gt(m.currentQtyKg)) {
-        const available = m.currentQtyKg.gt(0) ? m.currentQtyKg : ZERO;
-        invalid(`الكمية غير كافية من «${m.name}»: المطلوب ${fmtKg(i.quantityKg)} والمتوفر ${fmtKg(qty(available))}`, 'inputs');
+    for (const i of inputs) if (!byId.has(i.materialId)) invalid('في مادة داخلة غير موجودة', 'inputs');
+
+    // ───── مواد المعمل: فحص المخزون والمادة الناتجة ─────
+    if (input.source === 'FACTORY') {
+      if (input.inputs.some((i) => i.materialId === input.outputMaterialId))
+        invalid('المادة الناتجة لازم تكون غير المادة الداخلة (مثلاً شعير ← شعير مجروش)', 'outputMaterialId');
+      const out = byId.get(input.outputMaterialId!);
+      if (!out) invalid('المادة الناتجة غير موجودة', 'outputMaterialId');
+      if (!out.active) invalid(`المادة «${out.name}» موقوفة`, 'outputMaterialId');
+      for (const i of inputs) {
+        const m = byId.get(i.materialId)!;
+        if (!m.active) invalid(`المادة «${m.name}» موقوفة`, 'inputs');
+        // ما منسمح نستهلك أكتر من الموجود
+        if (i.quantityKg.gt(m.currentQtyKg)) {
+          const available = m.currentQtyKg.gt(0) ? m.currentQtyKg : ZERO;
+          invalid(`الكمية غير كافية من «${m.name}»: المطلوب ${fmtKg(i.quantityKg)} والمتوفر ${fmtKg(qty(available))}`, 'inputs');
+        }
       }
     }
+
+    // ───── خدمة زبون: الأجرة لكل مادة بسعر الطن تبعها ─────
+    let customerName = '';
+    const fees: { pricePerTon: Dec | null; serviceFee: Dec | null }[] = inputs.map(() => ({ pricePerTon: null, serviceFee: null }));
+    let priceOverridden = false;
+    if (input.source === 'CUSTOMER') {
+      const customer = await tx.customer.findUnique({ where: { id: input.customerId! } });
+      if (!customer) invalid('الزبون غير موجود', 'customerId');
+      if (!customer.active) invalid('الزبون موقوف', 'customerId');
+      customerName = customer.name;
+      for (let n = 0; n < inputs.length; n++) {
+        const i = inputs[n];
+        const name = byId.get(i.materialId)!.name;
+        const listed = await this.prices.priceAt(tx, i.materialId, input.type, input.occurredAt);
+        const price = i.pricePerTon ?? listed;
+        if (price === null) invalid(`حدد سعر طن ال${TYPE_LABEL[input.type]} لمادة «${name}» (ما في سعر بالإعدادات)`, 'inputs');
+        const overridden = i.pricePerTon !== null && (listed === null || !i.pricePerTon.eq(listed));
+        if (overridden && listed !== null && !hasPermission(ctx.user, 'processing.override_price'))
+          forbidden(`ما عندك صلاحية تغيّر سعر الخدمة لمادة «${name}» (السعر بالإعدادات ${listed.toString()})`);
+        priceOverridden ||= overridden;
+        fees[n] = { pricePerTon: price, serviceFee: money(i.quantityKg.div(1000).mul(price)) };
+      }
+    }
+    const serviceFee = input.source === 'CUSTOMER' ? sum(fees.map((f) => f.serviceFee!)) : null;
+    const extraCharges = sum(input.extraCharges.map((c) => c.amount));
+    const billTotal = serviceFee !== null ? serviceFee.add(extraCharges) : null;
 
     const dieselAmount = input.dieselLiters !== null && input.dieselPrice !== null ? money(input.dieselLiters.mul(input.dieselPrice)) : null;
     const operatingTotal = sum([dieselAmount ?? ZERO, ...input.otherCosts.map((c) => c.amount)]);
     const wagesTotal = input.wages ?? ZERO;
+    const serviceProfit = billTotal !== null ? billTotal.sub(wagesTotal).sub(operatingTotal) : null;
 
     const refNo = await nextRef(tx, PREFIX[input.type], input.occurredAt);
     const op = await tx.processingOperation.create({
@@ -210,7 +267,8 @@ export class ProcessingService {
         type: input.type,
         machineId: input.machineId,
         occurredAt: input.occurredAt,
-        source: 'FACTORY',
+        source: input.source,
+        customerId: input.customerId,
         durationMinutes: input.durationMinutes,
         inputQtyKg,
         outputQtyKg,
@@ -218,18 +276,34 @@ export class ProcessingService {
         outputMaterialId: input.outputMaterialId,
         wagesTotal,
         operatingTotal,
+        pricePerTon: fees.length === 1 ? fees[0].pricePerTon : null,
+        priceOverridden,
+        serviceFee,
+        extraCharges,
+        billTotal,
+        serviceProfit,
         notes: input.notes,
         replacesId,
         createdById: ctx.user.id,
         inputs: {
-          create: inputs.map((i, n) => ({ lineNo: n + 1, materialId: i.materialId, quantityKg: i.quantityKg, displayUnit: i.unit })),
+          create: inputs.map((i, n) => ({
+            lineNo: n + 1,
+            materialId: i.materialId,
+            customerMaterialName: input.source === 'CUSTOMER' ? byId.get(i.materialId)!.name : null,
+            quantityKg: i.quantityKg,
+            displayUnit: i.unit,
+            pricePerTon: fees[n].pricePerTon,
+            serviceFee: fees[n].serviceFee,
+          })),
         },
+        charges: { create: input.extraCharges.map((c, n) => ({ lineNo: n + 1, description: c.description, amount: c.amount })) },
       },
       include: { inputs: { orderBy: { lineNo: 'asc' } } },
     });
 
-    // الاستهلاك أول، وبعدين الناتج (ترتيب seq مهم لحساب التكلفة)
-    for (const line of op.inputs) {
+    // الاستهلاك أول، وبعدين الناتج (ترتيب seq مهم لحساب التكلفة). مواد الزبون ما إلها حركات.
+    if (input.source === 'FACTORY') {
+      for (const line of op.inputs) {
       await this.ledger.add(tx, {
         materialId: line.materialId!,
         type: 'PROCESS_CONSUME',
@@ -241,7 +315,7 @@ export class ProcessingService {
       });
     }
     await this.ledger.add(tx, {
-      materialId: input.outputMaterialId,
+      materialId: input.outputMaterialId!,
       type: 'PROCESS_OUTPUT',
       quantityKg: outputQtyKg,
       occurredAt: input.occurredAt,
@@ -249,8 +323,9 @@ export class ProcessingService {
       outputOperationId: op.id,
       createdById: ctx.user.id,
     });
+    }
 
-    const label = `${TYPE_LABEL[input.type]} ${refNo}`;
+    const label = `${TYPE_LABEL[input.type]} ${refNo}${customerName ? ` — ${customerName}` : ''}`;
     if (input.wages !== null) {
       const w = await tx.wageEntry.create({ data: { amount: input.wages, occurredAt: input.occurredAt, operationId: op.id } });
       await this.cash.add(tx, {
@@ -285,6 +360,10 @@ export class ProcessingService {
         description: `مازوت ${input.dieselLiters!.toString()} ليتر — ${label}`,
         createdById: ctx.user.id,
       });
+    }
+    if (billTotal !== null) {
+      const paid = await this.payments.resolvePaid(tx, billTotal, input.paidAmount);
+      await this.payments.record(tx, 'service', { id: op.id, refNo, party: customerName }, paid, input.occurredAt, ctx.user.id);
     }
     for (const oc of input.otherCosts) {
       const c = await tx.operatingCost.create({
@@ -341,6 +420,7 @@ export class ProcessingService {
       status: f.status === 'ALL' ? undefined : ((f.status as 'ACTIVE' | 'CANCELLED' | 'REPLACED') ?? 'ACTIVE'),
       source: query.source === 'FACTORY' || query.source === 'CUSTOMER' ? query.source : undefined,
       machineId: typeof query.machineId === 'string' && query.machineId ? query.machineId : undefined,
+      customerId: typeof query.customerId === 'string' && query.customerId ? query.customerId : undefined,
       OR:
         typeof query.materialId === 'string' && query.materialId
           ? [{ outputMaterialId: query.materialId }, { inputs: { some: { materialId: query.materialId } } }]
@@ -364,7 +444,7 @@ export class ProcessingService {
       this.prisma.processingOperation.count({ where }),
       this.prisma.processingOperation.aggregate({
         where,
-        _sum: { inputQtyKg: true, outputQtyKg: true, lossQtyKg: true, productionCost: true, wagesTotal: true, operatingTotal: true, durationMinutes: true },
+        _sum: { inputQtyKg: true, outputQtyKg: true, lossQtyKg: true, productionCost: true, wagesTotal: true, operatingTotal: true, durationMinutes: true, serviceFee: true, extraCharges: true, billTotal: true, paidTotal: true, serviceProfit: true },
       }),
     ]);
     return { items, total, page: f.page, pageSize: f.pageSize, totals: agg._sum };
@@ -379,6 +459,8 @@ export class ProcessingService {
         outputMaterial: { select: { id: true, name: true, displayUnit: true } },
         inputs: { orderBy: { lineNo: 'asc' }, include: { material: { select: { id: true, name: true, displayUnit: true } } } },
         operatingCosts: { orderBy: { kind: 'asc' } },
+        charges: { orderBy: { lineNo: 'asc' } },
+        payments: { orderBy: { paidAt: 'asc' } },
         wageRows: true,
         replaces: { select: { id: true, refNo: true } },
         replacedBy: { select: { id: true, refNo: true } },

@@ -295,6 +295,8 @@ model PurchaseInvoice {
   // سعر الصرف وقت الفاتورة والمقابل بالدولار. ثابتين للأبد (D2)
   exchangeRate  Decimal   @db.Decimal(18, 6)
   usdEquivalent Decimal   @db.Decimal(18, 2)
+  // مجموع الدفعات الفعّالة. المتبقي للمورد = subtotal − paidTotal
+  paidTotal     Decimal   @default(0) @db.Decimal(18, 2)
   notes         String?
   status        DocStatus @default(ACTIVE)
   replacesId    String?   @unique @db.Uuid
@@ -350,6 +352,8 @@ model SalesInvoice {
   margin        Decimal   @default(0) @db.Decimal(18, 2) // subtotal − cogs − wages
   exchangeRate  Decimal   @db.Decimal(18, 6)
   usdEquivalent Decimal   @db.Decimal(18, 2)
+  // مجموع الدفعات الفعّالة. المتبقي على الزبون = subtotal − paidTotal
+  paidTotal     Decimal   @default(0) @db.Decimal(18, 2)
   notes         String?
   status        DocStatus @default(ACTIVE)
   replacesId    String?   @unique @db.Uuid
@@ -420,8 +424,11 @@ model ProcessingOperation {
   // خدمة زبون
   pricePerTon      Decimal?       @db.Decimal(18, 2) // السعر المحفوظ للأبد
   priceOverridden  Boolean        @default(false)
-  serviceFee       Decimal?       @db.Decimal(18, 2)
-  serviceProfit    Decimal?       @db.Decimal(18, 2)
+  serviceFee       Decimal?       @db.Decimal(18, 2) // مجموع أجرة الخدمة على المواد
+  extraCharges     Decimal        @default(0) @db.Decimal(18, 2) // مبالغ إضافية بيقرّرها المدير
+  billTotal        Decimal?       @db.Decimal(18, 2) // فاتورة الزبون = الأجرة + الإضافي
+  paidTotal        Decimal        @default(0) @db.Decimal(18, 2)
+  serviceProfit    Decimal?       @db.Decimal(18, 2) // الفاتورة − الأجور − التشغيل
   notes            String?
   status           DocStatus      @default(ACTIVE)
   replacesId       String?        @unique @db.Uuid
@@ -436,6 +443,7 @@ model ProcessingOperation {
 
   inputs         OperationInput[]
   operatingCosts OperatingCost[]
+  charges        ServiceCharge[]
   wageRows       WageEntry[]
   payments       Payment[]
   outputMoves    StockMovement[]  @relation("OperationOutput")
@@ -467,6 +475,18 @@ model OperationInput {
   serviceFee           Decimal?            @db.Decimal(18, 2)
 
   movements StockMovement[]
+
+  @@unique([operationId, lineNo])
+}
+
+// مبالغ إضافية على فاتورة الزبون (مثلاً «أجور عمال» أو «مازوت») بيقرّرها المدير
+model ServiceCharge {
+  id          String              @id @default(uuid()) @db.Uuid
+  operationId String              @db.Uuid
+  operation   ProcessingOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  lineNo      Int
+  description String
+  amount      Decimal             @db.Decimal(18, 2)
 
   @@unique([operationId, lineNo])
 }

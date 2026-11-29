@@ -37,10 +37,13 @@ export class ServicePricesService {
 
   /** سعر الطن لمادة وخدمة وقت العملية. null = ما في سعر محدد */
   async priceAt(tx: Tx, materialId: string, serviceType: ProcessType, at: Date): Promise<Prisma.Decimal | null> {
-    const row = await tx.servicePrice.findFirst({
-      where: { materialId, serviceType, effectiveFrom: { lte: at } },
-      orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
-    });
+    const row =
+      (await tx.servicePrice.findFirst({
+        where: { materialId, serviceType, effectiveFrom: { lte: at } },
+        orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+      })) ??
+      // عملية بتاريخ قبل أول سعر انحفظ (إدخال متأخر): منستعمل أول سعر
+      (await tx.servicePrice.findFirst({ where: { materialId, serviceType }, orderBy: [{ effectiveFrom: 'asc' }, { createdAt: 'asc' }] }));
     return row?.pricePerTon ?? null;
   }
 

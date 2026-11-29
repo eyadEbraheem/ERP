@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { LedgerService, NegativeStock } from '../inventory/ledger.service';
 import { CashService } from '../cash/cash.service';
+import { PaymentsService } from '../cash/payments.service';
 import { AuditService } from '../audit/audit.service';
 import type { RequestContext, Tx } from '../common/types';
 import { D, Dec, money, qty, rate, sum, toKg, ZERO } from '../common/decimal';
@@ -17,6 +18,8 @@ export interface SaleInput {
   occurredAt: Date;
   exchangeRate: Dec;
   wages: Dec | null;
+  /** المدفوع وقت الفاتورة. بيُستعمل بس إذا الدفع الآجل شغّال */
+  paidAmount: Dec | null;
   notes: string | null;
   idempotencyKey: string | null;
   lines: { materialId: string; quantity: Dec; unit: Unit; unitPrice: Dec }[];
@@ -29,6 +32,7 @@ export function parseSale(input: unknown): SaleInput {
     occurredAt: date(o, 'occurredAt', 'تاريخ الفاتورة'),
     exchangeRate: num(o, 'exchangeRate', 'سعر صرف الدولار', { positive: true, maxDecimals: 6 }),
     wages: optNum(o, 'wages', 'أجور العمال', { min: 0, maxDecimals: 2 }),
+    paidAmount: optNum(o, 'paidAmount', 'المبلغ المدفوع', { min: 0, maxDecimals: 2 }),
     notes: optStr(o, 'notes', 'الملاحظات', { max: 2000 }),
     idempotencyKey: optStr(o, 'idempotencyKey', 'مفتاح الحفظ', { max: 100 }),
     lines: arr(o, 'lines', 'مادة', { min: 1, max: 100 }).map((l) => ({
@@ -51,6 +55,7 @@ export class SalesService {
     private readonly ledger: LedgerService,
     private readonly cash: CashService,
     private readonly audit: AuditService,
+    private readonly payments: PaymentsService,
   ) {}
 
   create(ctx: RequestContext, input: SaleInput): Promise<SaveResult> {
@@ -176,21 +181,9 @@ export class SalesService {
       });
     }
 
-    if (subtotal.gt(0)) {
-      const pay = await tx.payment.create({
-        data: { direction: 'IN', amount: subtotal, paidAt: input.occurredAt, salesInvoiceId: inv.id, createdById: ctx.user.id },
-      });
-      await this.cash.add(tx, {
-        direction: 'IN',
-        amount: subtotal,
-        category: 'SALE_RECEIPT',
-        occurredAt: input.occurredAt,
-        sourceKey: `PAY:${pay.id}`,
-        paymentId: pay.id,
-        description: `قبض فاتورة مبيع ${refNo} — ${customer.name}`,
-        createdById: ctx.user.id,
-      });
-    }
+    // الدفع (D5): كامل افتراضياً، أو جزئي/آجل إذا الخيار شغّال
+    const paid = await this.payments.resolvePaid(tx, subtotal, input.paidAmount);
+    await this.payments.record(tx, 'sale', { id: inv.id, refNo, party: customer.name }, paid, input.occurredAt, ctx.user.id);
 
     if (input.wages !== null) {
       const w = await tx.wageEntry.create({ data: { amount: input.wages, occurredAt: input.occurredAt, salesInvoiceId: inv.id } });

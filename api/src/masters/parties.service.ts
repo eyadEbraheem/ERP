@@ -39,14 +39,22 @@ export class PartiesService {
     const agg = await this.prisma.purchaseInvoice.groupBy({
       by: ['supplierId'],
       where: { status: 'ACTIVE', supplierId: { in: items.map((s) => s.id) } },
-      _sum: { subtotal: true },
+      _sum: { subtotal: true, paidTotal: true },
       _count: true,
       _max: { occurredAt: true },
     });
     return {
       items: items.map((s) => {
         const a = agg.find((x) => x.supplierId === s.id);
-        return { ...s, invoiceCount: a?._count ?? 0, totalPurchases: a?._sum.subtotal ?? ZERO, lastInvoiceAt: a?._max.occurredAt ?? null };
+        const total = a?._sum.subtotal ?? ZERO;
+        return {
+          ...s,
+          invoiceCount: a?._count ?? 0,
+          totalPurchases: total,
+          // المتبقي للمورد (بس مع الدفع الآجل)
+          balance: total.sub(a?._sum.paidTotal ?? ZERO),
+          lastInvoiceAt: a?._max.occurredAt ?? null,
+        };
       }),
     };
   }
@@ -56,7 +64,7 @@ export class PartiesService {
     if (!s) notFound('المورد');
     const where = { supplierId: id, status: 'ACTIVE' as const };
     const [agg, paid, byMaterial, invoices] = await Promise.all([
-      this.prisma.purchaseInvoice.aggregate({ where, _sum: { subtotal: true, usdEquivalent: true }, _count: true }),
+      this.prisma.purchaseInvoice.aggregate({ where, _sum: { subtotal: true, usdEquivalent: true, paidTotal: true }, _count: true }),
       this.prisma.payment.aggregate({ where: { voided: false, purchaseInvoice: where }, _sum: { amount: true } }),
       this.prisma.purchaseLine.groupBy({ by: ['materialId'], where: { invoice: where }, _sum: { quantityKg: true, lineTotal: true } }),
       this.prisma.purchaseInvoice.findMany({
@@ -74,6 +82,7 @@ export class PartiesService {
         totalPurchases: agg._sum.subtotal ?? ZERO,
         totalUsd: agg._sum.usdEquivalent ?? ZERO,
         totalPaid: paid._sum.amount ?? ZERO,
+        balance: (agg._sum.subtotal ?? ZERO).sub(agg._sum.paidTotal ?? ZERO),
       },
       materials: byMaterial.map((b) => ({
         materialId: b.materialId,
@@ -120,14 +129,14 @@ export class PartiesService {
       this.prisma.salesInvoice.groupBy({
         by: ['customerId'],
         where: { status: 'ACTIVE', customerId: { in: ids } },
-        _sum: { subtotal: true },
+        _sum: { subtotal: true, paidTotal: true },
         _count: true,
         _max: { occurredAt: true },
       }),
       this.prisma.processingOperation.groupBy({
         by: ['customerId'],
         where: { status: 'ACTIVE', source: 'CUSTOMER', customerId: { in: ids } },
-        _sum: { serviceFee: true },
+        _sum: { billTotal: true, paidTotal: true },
         _count: true,
       }),
     ]);
@@ -140,7 +149,9 @@ export class PartiesService {
           invoiceCount: s?._count ?? 0,
           totalSales: s?._sum.subtotal ?? ZERO,
           serviceCount: v?._count ?? 0,
-          totalServices: v?._sum.serviceFee ?? ZERO,
+          totalServices: v?._sum.billTotal ?? ZERO,
+          // المتبقي على الزبون من المبيعات والخدمات (بس مع الدفع الآجل)
+          balance: (s?._sum.subtotal ?? ZERO).sub(s?._sum.paidTotal ?? ZERO).add((v?._sum.billTotal ?? ZERO).sub(v?._sum.paidTotal ?? ZERO)),
           lastInvoiceAt: s?._max.occurredAt ?? null,
         };
       }),
@@ -152,7 +163,7 @@ export class PartiesService {
     if (!c) notFound('الزبون');
     const where = { customerId: id, status: 'ACTIVE' as const };
     const [agg, received, byMaterial, invoices, operations, svc] = await Promise.all([
-      this.prisma.salesInvoice.aggregate({ where, _sum: { subtotal: true, usdEquivalent: true }, _count: true }),
+      this.prisma.salesInvoice.aggregate({ where, _sum: { subtotal: true, usdEquivalent: true, paidTotal: true }, _count: true }),
       this.prisma.payment.aggregate({
         where: { voided: false, OR: [{ salesInvoice: where }, { operation: where }] },
         _sum: { amount: true },
@@ -168,9 +179,9 @@ export class PartiesService {
         where: { customerId: id, source: 'CUSTOMER' },
         orderBy: { occurredAt: 'desc' },
         take: 200,
-        select: { id: true, refNo: true, type: true, occurredAt: true, inputQtyKg: true, serviceFee: true, status: true },
+        select: { id: true, refNo: true, type: true, occurredAt: true, inputQtyKg: true, serviceFee: true, billTotal: true, paidTotal: true, serviceProfit: true, status: true },
       }),
-      this.prisma.processingOperation.aggregate({ where: { ...where, source: 'CUSTOMER' }, _sum: { serviceFee: true, inputQtyKg: true }, _count: true }),
+      this.prisma.processingOperation.aggregate({ where: { ...where, source: 'CUSTOMER' }, _sum: { billTotal: true, paidTotal: true, inputQtyKg: true, serviceProfit: true }, _count: true }),
     ]);
     const names = await this.prisma.material.findMany({ where: { id: { in: byMaterial.map((b) => b.materialId) } }, select: { id: true, name: true } });
     return {
@@ -180,9 +191,13 @@ export class PartiesService {
         totalSales: agg._sum.subtotal ?? ZERO,
         totalUsd: agg._sum.usdEquivalent ?? ZERO,
         serviceCount: svc._count,
-        totalServices: svc._sum.serviceFee ?? ZERO,
+        totalServices: svc._sum.billTotal ?? ZERO,
+        servicesProfit: svc._sum.serviceProfit ?? ZERO,
         serviceQtyKg: svc._sum.inputQtyKg ?? ZERO,
         totalReceived: received._sum.amount ?? ZERO,
+        balance: (agg._sum.subtotal ?? ZERO)
+          .sub(agg._sum.paidTotal ?? ZERO)
+          .add((svc._sum.billTotal ?? ZERO).sub(svc._sum.paidTotal ?? ZERO)),
       },
       materials: byMaterial.map((b) => ({
         materialId: b.materialId,

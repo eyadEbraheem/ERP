@@ -217,7 +217,7 @@ describe('المرحلة 2: التصنيع الداخلي وتكلفة الإن�
     assert.throws(() => parseProcess({ ...base, inputs: [{ materialId: ids.corn, quantity: '1', unit: 'KG' }, { materialId: ids.bran, quantity: '1', unit: 'KG' }] }), /مادة داخلة وحدة/);
     assert.throws(() => parseProcess({ ...base, dieselPrice: '' }), /مازوت/);
     await assert.rejects(processing.create(ctx, parseProcess({ ...base, inputs: [{ materialId: ids.bran, quantity: '5000', unit: 'KG' }], outputQuantity: '10' })), /الكمية غير كافية/);
-    assert.throws(() => parseProcess({ ...base, source: 'CUSTOMER' }), /المرحلة 3/);
+    assert.throws(() => parseProcess({ ...base, source: 'CUSTOMER' }), /الزبون مطلوب/);
   });
 
   it('إلغاء الجرش بعد البيع والخلط: مسموح، والمجروش بيصير سالب، والصندوق بيرجعله الأجور والمازوت', async () => {

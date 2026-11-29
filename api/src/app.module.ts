@@ -23,6 +23,10 @@ import { ServicePricesService } from './settings/service-prices.service';
 import { RolesController, UsersController } from './users/users.controller';
 import { DashboardController } from './dashboard/dashboard.controller';
 import { HealthController } from './health.controller';
+import { PaymentsService } from './cash/payments.service';
+import { GeneralSettingsController, OwnerCashController, PaymentsController } from './cash/payments.controller';
+import { WagesController } from './reports/wages.controller';
+import { OperatingController } from './reports/operating.controller';
 import { ProcessingService } from './processing/processing.service';
 import { ProcessingController } from './processing/processing.controller';
 
@@ -39,6 +43,11 @@ import { ProcessingController } from './processing/processing.controller';
     PurchasesController,
     SalesController,
     ProcessingController,
+    PaymentsController,
+    GeneralSettingsController,
+    OwnerCashController,
+    WagesController,
+    OperatingController,
     CashController,
     SettingsController,
     UsersController,
@@ -58,6 +67,7 @@ import { ProcessingController } from './processing/processing.controller';
     SalesService,
     ProcessingService,
     ServicePricesService,
+    PaymentsService,
   ],
 })
 export class AppModule {}

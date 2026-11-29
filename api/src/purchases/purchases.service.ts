@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { LedgerService, NegativeStock } from '../inventory/ledger.service';
 import { CashService } from '../cash/cash.service';
+import { PaymentsService } from '../cash/payments.service';
 import { AuditService } from '../audit/audit.service';
 import type { RequestContext, Tx } from '../common/types';
 import { allocate, Dec, money, rate, sum, toKg } from '../common/decimal';
@@ -16,6 +17,8 @@ export interface PurchaseInput {
   occurredAt: Date;
   exchangeRate: Dec;
   wages: Dec | null;
+  /** المدفوع وقت الفاتورة. بيُستعمل بس إذا الدفع الآجل شغّال */
+  paidAmount: Dec | null;
   notes: string | null;
   idempotencyKey: string | null;
   lines: { materialId: string; quantity: Dec; unit: Unit; unitPrice: Dec }[];
@@ -34,6 +37,7 @@ export function parsePurchase(input: unknown): PurchaseInput {
     occurredAt: date(o, 'occurredAt', 'تاريخ الفاتورة'),
     exchangeRate: num(o, 'exchangeRate', 'سعر صرف الدولار', { positive: true, maxDecimals: 6 }),
     wages: optNum(o, 'wages', 'أجور العمال', { min: 0, maxDecimals: 2 }),
+    paidAmount: optNum(o, 'paidAmount', 'المبلغ المدفوع', { min: 0, maxDecimals: 2 }),
     notes: optStr(o, 'notes', 'الملاحظات', { max: 2000 }),
     idempotencyKey: optStr(o, 'idempotencyKey', 'مفتاح الحفظ', { max: 100 }),
     lines,
@@ -53,6 +57,7 @@ export class PurchasesService {
     private readonly ledger: LedgerService,
     private readonly cash: CashService,
     private readonly audit: AuditService,
+    private readonly payments: PaymentsService,
   ) {}
 
   create(ctx: RequestContext, input: PurchaseInput): Promise<SaveResult> {
@@ -175,22 +180,9 @@ export class PurchasesService {
       });
     }
 
-    // الدفع: كامل (D5). الدفع الآجل بالمرحلة 3.
-    if (subtotal.gt(0)) {
-      const pay = await tx.payment.create({
-        data: { direction: 'OUT', amount: subtotal, paidAt: input.occurredAt, purchaseInvoiceId: inv.id, createdById: ctx.user.id },
-      });
-      await this.cash.add(tx, {
-        direction: 'OUT',
-        amount: subtotal,
-        category: 'PURCHASE_PAYMENT',
-        occurredAt: input.occurredAt,
-        sourceKey: `PAY:${pay.id}`,
-        paymentId: pay.id,
-        description: `دفع فاتورة شراء ${refNo} — ${supplier.name}`,
-        createdById: ctx.user.id,
-      });
-    }
+    // الدفع (D5): كامل افتراضياً، أو جزئي/آجل إذا الخيار شغّال
+    const paid = await this.payments.resolvePaid(tx, subtotal, input.paidAmount);
+    await this.payments.record(tx, 'purchase', { id: inv.id, refNo, party: supplier.name }, paid, input.occurredAt, ctx.user.id);
 
     if (wages !== null) {
       const w = await tx.wageEntry.create({ data: { amount: wages, occurredAt: input.occurredAt, purchaseInvoiceId: inv.id } });
