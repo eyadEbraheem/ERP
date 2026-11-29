@@ -1,0 +1,56 @@
+@import 'tailwindcss';
+
+/* ألوان النظام: قائمة جانبية كحلي، خلفية رمادية فاتحة، بطاقات بيضاء،
+   أخضر للمقبوضات، أحمر للمدفوعات، أزرق للإجراءات الأساسية */
+@theme {
+  --font-sans: 'Cairo', 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, sans-serif;
+  --color-navy-950: #0b1630;
+  --color-navy-900: #10204a;
+  --color-navy-800: #182c5e;
+  --color-navy-700: #223a75;
+  --color-page: #f3f5f9;
+  --color-line: #e3e7ef;
+  --color-ink: #1d2433;
+  --color-muted: #667085;
+  --color-primary: #1f6feb;
+  --color-primary-dark: #1857c0;
+  --color-income: #12805c;
+  --color-income-soft: #e7f6ef;
+  --color-expense: #c62f3b;
+  --color-expense-soft: #fdecee;
+  --color-warn: #b25e09;
+  --color-warn-soft: #fff4e0;
+}
+
+html,
+body {
+  background: var(--color-page);
+  color: var(--color-ink);
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* الأرقام بالجداول بنفس العرض مشان تتراصف */
+.num {
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+  unicode-bidi: embed;
+}
+
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white;
+  }
+}
