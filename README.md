@@ -21,100 +21,17 @@
 
 ---
 
-## التشغيل على Windows (أول مرة)
+## التشغيل على Windows
 
-المطلوب على الجهاز: Node.js 24.19.0، PostgreSQL 18، Git.
+الدليل الكامل خطوة بخطوة لجهاز فاضي (شو بتنزّل وأي إصدار): **[docs/setup-windows.md](docs/setup-windows.md)**
 
-### 1. قاعدة البيانات
-
-افتح **SQL Shell (psql)** أو pgAdmin واعمل قاعدتين (وحدة للنظام ووحدة للاختبارات):
-
-```sql
-CREATE DATABASE feedmaster;
-CREATE DATABASE feedmaster_test;
-```
-
-### 2. الـ Backend
-
-```bash
-cd api
-```
-
-```bash
-copy .env.example .env
-```
-
-افتح `api\.env` وعدّل:
-- `DATABASE_URL` و `TEST_DATABASE_URL`: حط كلمة سر مستخدم `postgres` بدل `CHANGE_ME`.
-- `ADMIN_USERNAME` و `ADMIN_PASSWORD`: اسم وكلمة سر المدير (8 أحرف على الأقل، فيها أحرف وأرقام).
-
-```bash
-npm install
-```
-
-```bash
-npm run db:migrate
-```
-
-```bash
-npm run db:seed
-```
-
-```bash
-npm run build
-```
-
-### 3. الواجهة
-
-```bash
-cd ..\web
-```
-
-```bash
-copy .env.example .env.local
-```
-
-```bash
-npm install
-```
-
-```bash
-npm run build
-```
-
-## التشغيل اليومي
-
-بنافذتين منفصلتين:
-
-```bash
-cd api && npm start
-```
-
-```bash
-cd web && npm start
-```
-
-وبعدها افتح من المتصفح:
-- على نفس الجهاز: `http://localhost:3000`
-- من أي جهاز على شبكة المعمل: `http://<عنوان-الجهاز-الرئيسي>:3000` (العنوان بتعرفه بأمر `ipconfig`، مثلاً `192.168.1.10`)
-
-> إذا ما فتح من الأجهزة التانية، اسمح للمنفذ 3000 بجدار حماية Windows.
-> التشغيل التلقائي مع إقلاع الجهاز والنسخ الاحتياطي بالمرحلة 5.
+باختصار: Node.js 24.19.0، PostgreSQL 18، Git، وبعدين `npm install` و `db:migrate` و `db:seed` و `build` بمجلدي `api` و `web`، وتشغيل `npm start` بنافذتين.
 
 ## الاختبارات
 
 بتشتغل على `feedmaster_test` بس، وبتمسحها قبل كل تشغيل. ما بتلمس بياناتك الحقيقية.
 
 ```bash
-cd api && npm test
-```
-
-## بعد كل تحديث للكود
-
-```bash
-cd api && npm install && npm run db:migrate && npm run build
-```
-
-```bash
-cd web && npm install && npm run build
+cd api
+npm test
 ```
