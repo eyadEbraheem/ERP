@@ -9,6 +9,7 @@ import { ProcessingService, parseProcess } from '../processing/processing.servic
 import { MaterialsService } from '../masters/materials.service';
 import { CashService } from '../cash/cash.service';
 import type { RequestContext } from '../common/types';
+import { ServicePricesService } from '../settings/service-prices.service';
 
 /**
  * المرحلة 2: الغربلة والجرش والخلط وتكلفة الإنتاج.
@@ -228,5 +229,55 @@ describe('المرحلة 2: التصنيع الداخلي وتكلفة الإن�
     const w = await prisma.wageEntry.findFirstOrThrow({ where: { operationId: ids.grind } });
     assert.equal(w.voided, true);
     await assert.rejects(processing.cancel(ctx, ids.grind, null), /ملغاة أو معدّلة/);
+  });
+});
+
+describe('أسعار الخدمات لكل مادة', () => {
+  let app: INestApplicationContext;
+  let prisma: PrismaService;
+  let ctx: RequestContext;
+
+  before(async () => {
+    app = await bootTestApp();
+    prisma = app.get(PrismaService);
+    const admin = await prisma.user.findUniqueOrThrow({ where: { username: 'admin' } });
+    ctx = { user: { id: admin.id, username: 'admin', fullName: 'admin', roleCode: 'ADMIN', isAdmin: true, permissions: new Set() } };
+  });
+
+  after(async () => {
+    await app?.close();
+  });
+
+  it('بيحفظ سعر لكل مادة وخدمة، وبيحتفظ بالقديم بتاريخه', async () => {
+    const svc = app.get(ServicePricesService);
+    const barley = await prisma.material.create({ data: { name: 'شعير', type: 'RAW' } });
+    const corn = await prisma.material.create({ data: { name: 'ذرة', type: 'RAW' } });
+    const r1 = await svc.save(ctx, {
+      items: [
+        { materialId: barley.id, serviceType: 'GRINDING', pricePerTon: '200000' },
+        { materialId: barley.id, serviceType: 'SCREENING', pricePerTon: '100000' },
+        { materialId: corn.id, serviceType: 'GRINDING', pricePerTon: '' },
+      ],
+    });
+    assert.equal(r1.changed, 2); // سعر الذرة الفاضي ما تغيّر
+    const t1 = (await svc.table()).find((x) => x.id === barley.id)!;
+    assert.equal(String(t1.GRINDING), '200000');
+    assert.equal(t1.MIXING, null);
+
+    const before = new Date();
+    await new Promise((r) => setTimeout(r, 20));
+    // نفس السعر ما بيعمل سطر جديد، والسعر الجديد بيعمل
+    const r2 = await svc.save(ctx, {
+      items: [
+        { materialId: barley.id, serviceType: 'GRINDING', pricePerTon: '250000' },
+        { materialId: barley.id, serviceType: 'SCREENING', pricePerTon: '100000' },
+      ],
+    });
+    assert.equal(r2.changed, 1);
+    const tx = prisma as unknown as Parameters<typeof svc.priceAt>[0];
+    assert.equal(String(await svc.priceAt(tx, barley.id, 'GRINDING', before)), '200000'); // السعر وقت عملية قديمة
+    assert.equal(String(await svc.priceAt(tx, barley.id, 'GRINDING', new Date())), '250000');
+    assert.equal(await svc.priceAt(tx, corn.id, 'GRINDING', new Date()), null);
+    assert.equal((await svc.history(barley.id)).length, 3);
   });
 });

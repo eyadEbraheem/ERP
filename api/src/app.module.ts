@@ -19,6 +19,7 @@ import { PurchasesController } from './purchases/purchases.controller';
 import { SalesService } from './sales/sales.service';
 import { SalesController } from './sales/sales.controller';
 import { SettingsController } from './settings/settings.controller';
+import { ServicePricesService } from './settings/service-prices.service';
 import { RolesController, UsersController } from './users/users.controller';
 import { DashboardController } from './dashboard/dashboard.controller';
 import { HealthController } from './health.controller';
@@ -56,6 +57,7 @@ import { ProcessingController } from './processing/processing.controller';
     PurchasesService,
     SalesService,
     ProcessingService,
+    ServicePricesService,
   ],
 })
 export class AppModule {}

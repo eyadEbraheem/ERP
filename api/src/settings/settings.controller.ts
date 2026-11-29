@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { ServicePricesService } from './service-prices.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { Can, Ctx } from '../auth/decorators';
@@ -15,7 +16,25 @@ export class SettingsController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly prices: ServicePricesService,
   ) {}
+
+  /** أسعار خدمات الزبائن لكل مادة */
+  @Get('service-prices')
+  servicePrices() {
+    return this.prices.table();
+  }
+
+  @Get('service-prices/:materialId/history')
+  servicePriceHistory(@Param('materialId', ParseUUIDPipe) materialId: string) {
+    return this.prices.history(materialId);
+  }
+
+  @Post('service-prices')
+  @Can('settings.edit')
+  saveServicePrices(@Ctx() ctx: RequestContext, @Body() input: unknown) {
+    return this.prices.save(ctx, input);
+  }
 
   @Get('exchange-rate')
   async exchangeRate() {

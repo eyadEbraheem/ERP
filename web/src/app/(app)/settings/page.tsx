@@ -5,27 +5,28 @@ import { DollarSign, Pencil, Plus, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import { errorMessage, useApi } from '@/lib/hooks';
 import { useCan, useMe } from '@/lib/auth';
-import { fmtDateTime, fmtNumber } from '@/lib/format';
+import { fmtDate, fmtDateTime, fmtNumber, MATERIAL_TYPES, toNumber } from '@/lib/format';
 import type { Dec } from '@/lib/types';
 import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Select, Spinner, cx } from '@/components/ui';
 import { Modal, useToast } from '@/components/ui/overlay';
 import { DataTable } from '@/components/ui/table';
 import { NumberInput } from '@/components/NumberInput';
 
-type Tab = 'rate' | 'users' | 'roles' | 'audit';
+type Tab = 'rate' | 'services' | 'users' | 'roles' | 'audit';
 
 export default function SettingsPage() {
   const can = useCan();
   const tabs: { id: Tab; label: string; show: boolean }[] = [
+    { id: 'services', label: 'أسعار الخدمات', show: true },
     { id: 'rate', label: 'سعر الدولار الحالي', show: true },
     { id: 'users', label: 'المستخدمين', show: can('users.manage') },
     { id: 'roles', label: 'الأدوار والصلاحيات', show: can('users.manage') },
     { id: 'audit', label: 'سجل التدقيق', show: can('audit.view') },
   ];
-  const [tab, setTab] = useState<Tab>('rate');
+  const [tab, setTab] = useState<Tab>('services');
   return (
     <div>
-      <PageHeader title="الإعدادات" subtitle="أسعار الخدمات بتنضاف بالمرحلة 3 مع عمليات الغربلة والجرش والخلط" />
+      <PageHeader title="الإعدادات" />
       <div className="mb-6 flex gap-1 overflow-x-auto border-b border-line">
         {tabs
           .filter((t) => t.show)
@@ -42,11 +43,130 @@ export default function SettingsPage() {
             </button>
           ))}
       </div>
+      {tab === 'services' && <ServicePricesTab />}
       {tab === 'rate' && <RateTab />}
       {tab === 'users' && <UsersTab />}
       {tab === 'roles' && <RolesTab />}
       {tab === 'audit' && <AuditTab />}
     </div>
+  );
+}
+
+// ───── أسعار الخدمات لكل مادة ─────
+
+type Svc = 'SCREENING' | 'GRINDING' | 'MIXING';
+const SVCS: { id: Svc; label: string }[] = [
+  { id: 'SCREENING', label: 'غربلة' },
+  { id: 'GRINDING', label: 'جرش' },
+  { id: 'MIXING', label: 'خلط' },
+];
+
+interface PriceRow {
+  id: string;
+  name: string;
+  type: string;
+  SCREENING: Dec | null;
+  GRINDING: Dec | null;
+  MIXING: Dec | null;
+  updatedAt: string | null;
+}
+
+function ServicePricesTab() {
+  const can = useCan();
+  const toast = useToast();
+  const { data, error, loading, reload } = useApi<PriceRow[]>('/settings/service-prices');
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [q, setQ] = useState('');
+  const [saving, setSaving] = useState(false);
+  const editable = can('settings.edit');
+
+  const original = (r: PriceRow, t: Svc) => (r[t] === null ? '' : String(toNumber(r[t])));
+  const value = (r: PriceRow, t: Svc) => edits[`${r.id}:${t}`] ?? original(r, t);
+  const changed = (data ?? []).flatMap((r) =>
+    SVCS.filter((s) => edits[`${r.id}:${s.id}`] !== undefined && edits[`${r.id}:${s.id}`] !== original(r, s.id)).map((s) => ({
+      materialId: r.id,
+      serviceType: s.id,
+      pricePerTon: edits[`${r.id}:${s.id}`] || null,
+    })),
+  );
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const r = await api.post<{ changed: number }>('/settings/service-prices', { items: changed });
+      toast.success(`انحفظ ${r.changed} سعر`);
+      setEdits({});
+      reload();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading && !data) return <Spinner />;
+  if (error) return <ErrorBox message={error} onRetry={reload} />;
+  const rows = (data ?? []).filter((r) => !q || r.name.includes(q));
+
+  return (
+    <Card
+      title="أجرة الطن لخدمات الزبائن حسب المادة"
+      actions={
+        editable && (
+          <Button onClick={save} loading={saving} disabled={changed.length === 0}>
+            حفظ التغييرات{changed.length ? ` (${changed.length})` : ''}
+          </Button>
+        )
+      }
+    >
+      <div className="mb-4 rounded-lg bg-blue-50 p-3 text-sm leading-7 text-primary">
+        هالأسعار <b>لخدمات الزبائن بس</b>: لما زبون يجيب مادته للغربلة أو الجرش أو الخلط، النظام بيعبّي سعر الطن من هون، والمدير بيقدر يغيّره بالعملية.
+        التصنيع لمواد المعمل ما إله أجرة. الأجور والمازوت بتنكتب بكل عملية إذا في. الحقل الفاضي يعني ما في سعر محدد، وبينكتب السعر وقت العملية.
+        تغيير السعر ما بيغيّر العمليات القديمة.
+      </div>
+      <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ابحث عن مادة" className="mb-3 max-w-xs" />
+      <div className="overflow-x-auto rounded-lg border border-line">
+        <table className="w-full min-w-max text-sm">
+          <thead className="bg-slate-50 text-xs text-muted">
+            <tr>
+              <th className="px-3 py-2 text-start">المادة</th>
+              {SVCS.map((s) => (
+                <th key={s.id} className="px-3 py-2 text-start">
+                  {s.label} (ل.س / طن)
+                </th>
+              ))}
+              <th className="px-3 py-2 text-start">آخر تعديل</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id} className="border-t border-line">
+                <td className="px-3 py-2">
+                  <span className="font-semibold">{r.name}</span>
+                  <span className="ms-2 text-xs text-muted">{MATERIAL_TYPES[r.type]}</span>
+                </td>
+                {SVCS.map((s) => {
+                  const k = `${r.id}:${s.id}`;
+                  const dirty = edits[k] !== undefined && edits[k] !== original(r, s.id);
+                  return (
+                    <td key={s.id} className="px-3 py-1.5">
+                      {editable ? (
+                        <div className={cx('w-40 rounded-lg', dirty && 'ring-2 ring-warn/50')}>
+                          <NumberInput value={value(r, s.id)} onValue={(v) => setEdits((x) => ({ ...x, [k]: v }))} placeholder="—" />
+                        </div>
+                      ) : (
+                        <span className="num">{r[s.id] === null ? '—' : fmtNumber(r[s.id])}</span>
+                      )}
+                    </td>
+                  );
+                })}
+                <td className="px-3 py-2 text-muted">{fmtDate(r.updatedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
   );
 }
 
@@ -363,6 +483,8 @@ function AuditTab() {
     OpeningBalance: 'رصيد افتتاحي',
     StockCount: 'جرد',
     ExchangeRateReference: 'سعر الدولار',
+    ServicePrice: 'سعر خدمة',
+    ProcessingOperation: 'عملية تصنيع',
   };
   if (loading && !data) return <Spinner />;
   if (error) return <ErrorBox message={error} />;

@@ -11,11 +11,15 @@ import { seed } from '../seed/seed';
  * الاختبارات بتشتغل على قاعدة بيانات منفصلة (TEST_DATABASE_URL)، وبتنمسح قبل كل ملف.
  * ما بتلمس قاعدة البيانات الحقيقية أبداً.
  */
+let originalUrl: string | undefined;
+
 export async function bootTestApp(): Promise<INestApplicationContext> {
   loadEnv();
   const url = process.env.TEST_DATABASE_URL;
   if (!url) throw new Error('TEST_DATABASE_URL غير معرّف بملف api/.env');
-  if (url === process.env.DATABASE_URL) throw new Error('TEST_DATABASE_URL لازم يكون غير DATABASE_URL');
+  // الرابط الأصلي قبل ما نبدّله (بيتشغّل bootTestApp أكتر من مرة بنفس الملف)
+  originalUrl ??= process.env.DATABASE_URL;
+  if (url === originalUrl) throw new Error('TEST_DATABASE_URL لازم يكون غير DATABASE_URL');
   process.env.DATABASE_URL = url;
   execSync('npx prisma migrate deploy', { stdio: 'ignore', env: { ...process.env, DATABASE_URL: url } });
 
